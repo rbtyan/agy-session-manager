@@ -217,7 +217,7 @@ def unsplit_pane(pane_id: str) -> bool:
     return res.returncode == 0
 
 
-def spawn_new_session(cwd: str, extra_args: str = "") -> bool:
+def spawn_new_session(cwd: str, extra_args: str = "", initial_prompt: str = "") -> bool:
     """Spawn a brand-new agy session in a new tmux window."""
     target_cwd = cwd if (cwd and Path(cwd).is_dir()) else str(Path.home())
     # Generate unique placeholder name
@@ -226,14 +226,24 @@ def spawn_new_session(cwd: str, extra_args: str = "") -> bool:
     while f"new-{idx}" in existing:
         idx += 1
     wname = f"new-{idx}"
+    prompt = initial_prompt.strip()
+    tokens: list[str] = ["agy"]
+    raw_fallback = ""
     if extra_args.strip():
         try:
-            tokens = shlex.split(extra_args)
-            cmd = shlex.join(["agy", *tokens])
+            tokens.extend(shlex.split(extra_args))
         except ValueError:
-            cmd = f"agy {extra_args.strip()}"
+            raw_fallback = extra_args.strip()
+    if prompt:
+        tokens.append(f"--prompt-interactive={prompt}")
+
+    if raw_fallback:
+        if prompt:
+            cmd = f"agy {raw_fallback} {shlex.quote(f'--prompt-interactive={prompt}')}"
+        else:
+            cmd = f"agy {raw_fallback}"
     else:
-        cmd = "agy"
+        cmd = shlex.join(tokens)
 
     res = _run_tmux(
         "new-window",
@@ -254,7 +264,11 @@ def spawn_new_session(cwd: str, extra_args: str = "") -> bool:
     out = res.stdout.strip().split("\t")
     wid = out[0] if out else ""
     pid = out[1] if len(out) > 1 else ""
-    new_title = f"New Session ({Path(target_cwd).name})"
+    if prompt:
+        one_line = " ".join(prompt.splitlines()).strip()
+        new_title = (one_line[:39] + "…") if len(one_line) > 40 else one_line
+    else:
+        new_title = f"New Session ({Path(target_cwd).name})"
     if wid:
         _run_tmux("set-option", "-w", "-t", wid, "@agy_conv_id", "")
         _run_tmux("set-option", "-w", "-t", wid, "@agy_cwd", target_cwd)

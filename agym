@@ -47,7 +47,8 @@ Shortcuts inside Session Manager:
   w                 Jump to next session waiting for permission/confirmation (⚠)
   v                 Side-by-side split view (select 2 sessions, or pick 2nd in modal)
   t                 Toggle fork/subagent tree view
-  n                 Launch a new agy session
+  i                 Focus bottom quick-chat input (type prompt & press Enter to start a new session)
+  n                 Launch a new agy session (with Tab directory auto-completion)
   k                 Close an active background session window
   r                 Rename session (synced to AGY annotations & DB)
   p                 Pin / unpin session

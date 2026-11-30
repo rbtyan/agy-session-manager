@@ -115,7 +115,8 @@ rm -rf ~/.local/share/agy-session-manager
 | **`w`** | Jump to the next session waiting for permission/confirmation (`⚠`) |
 | **`v`** | Side-by-side split view: 2 selected sessions split directly; 1 session opens target picker (with unsplit option if already split) |
 | **`t`** | Toggle Fork / Subagent tree view |
-| **`n`** | Launch a new `agy` session (custom workspace & extra flags like `--mode plan`) |
+| **`i`** | Focus the bottom quick-chat input bar (or click it directly): type a prompt and press `Enter` to start a new session immediately (`Esc` / `↑` returns to the list) |
+| **`n`** | Launch a new `agy` session (custom workspace with **`Tab`** directory auto-completion & extra flags like `--mode plan`) |
 | **`k`** | Close an active background tmux pane/window (preserves conversation history) |
 | **`r`** | Rename session (synced to AGY `annotations/<id>.pbtxt` & `conversation_summaries.db`) |
 | **`p`** | Pin / unpin session (`★`) |

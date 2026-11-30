@@ -115,7 +115,8 @@ rm -rf ~/.local/share/agy-session-manager
 | **`w`** | 一鍵跳轉至正在等待權限確認 (`⚠`) 的 session（多個時依序輪跳） |
 | **`v`** | 雙視窗並排監看：多選 2 個直接左右並排，單選則開啟清單挑選第二個 session（已並排者可拆回獨立視窗） |
 | **`t`** | 切換 Fork / Subagent 樹狀檢視模式 |
-| **`n`** | 開啟新 `agy` session（可指定目錄與額外旗標如 `--mode plan`） |
+| **`i`** | 聚焦管理畫面下方的快速新對話輸入框（或直接點擊）：輸入對話並按 `Enter` 直接開啟新對話（`Esc` / `↑` 返回列表） |
+| **`n`** | 開啟新 `agy` session（支援 **`Tab`** 目錄自動補全與額外旗標如 `--mode plan`） |
 | **`k`** | 關閉目前游標對應的背景執行視窗／pane（保留對話歷史紀錄） |
 | **`r`** | 重新命名 session（同步寫入 AGY 的 `annotations/<id>.pbtxt` 與 `conversation_summaries.db`） |
 | **`p`** | 釘選 / 取消釘選（`★` 置頂顯示） |

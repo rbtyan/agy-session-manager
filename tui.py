@@ -9,11 +9,12 @@ from typing import Optional
 
 from rich.markup import escape
 from rich.text import Text
-from textual import on
+from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
+from textual.suggester import Suggester
 from textual.widgets import Button, Input, Label, ListItem, ListView, Static, TextArea
 
 import data
@@ -23,6 +24,197 @@ from i18n import t
 
 SPINNER_RUNNING = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 SPINNER_BG = ["◐", "◓", "◑", "◒"]
+
+
+def list_dir_completions(raw: str, base_dir: str = "") -> tuple[str, str, list[str]]:
+    """Return (display_parent, name_prefix, sorted_matching_dirs) for path Tab completion."""
+    if raw == "":
+        anchor = Path(base_dir) if (base_dir and Path(base_dir).is_dir()) else Path.home()
+        anchor_str = str(anchor)
+        display_parent = "/" if anchor_str == "/" else anchor_str.rstrip("/") + "/"
+        search_dir = anchor
+        name_prefix = ""
+    elif raw == "~":
+        return ("", "~", ["~"])
+    elif raw.startswith("~/"):
+        rel = raw[2:]
+        if "/" in rel:
+            sub_parent, name_prefix = rel.rsplit("/", 1)
+            search_dir = Path.home() / sub_parent
+            display_parent = f"~/{sub_parent}/"
+        else:
+            name_prefix = rel
+            search_dir = Path.home()
+            display_parent = "~/"
+    elif raw.startswith("/"):
+        if raw == "/":
+            search_dir = Path("/")
+            display_parent = "/"
+            name_prefix = ""
+        else:
+            parent_part, name_prefix = raw.rsplit("/", 1)
+            search_dir = Path(parent_part or "/")
+            display_parent = f"{parent_part}/"
+    else:
+        anchor = Path(base_dir) if (base_dir and Path(base_dir).is_dir()) else Path.cwd()
+        if "/" in raw:
+            parent_part, name_prefix = raw.rsplit("/", 1)
+            search_dir = anchor / parent_part
+            display_parent = f"{parent_part}/"
+        else:
+            name_prefix = raw
+            search_dir = anchor
+            display_parent = ""
+
+    matches: list[str] = []
+    try:
+        with os.scandir(search_dir) as entries:
+            for entry in entries:
+                try:
+                    if not entry.is_dir(follow_symlinks=True):
+                        continue
+                except OSError:
+                    continue
+                name = entry.name
+                if name.startswith(".") and not name_prefix.startswith("."):
+                    continue
+                if name.startswith(name_prefix):
+                    matches.append(name)
+    except OSError:
+        return (display_parent, name_prefix, [])
+
+    matches.sort(key=lambda n: (n.lower(), n))
+    return (display_parent, name_prefix, matches)
+
+
+def _format_completion_hint(matches: list[str], active_idx: int) -> str:
+    if not matches:
+        return t("cwd_no_match")
+    max_show = 8
+    total = len(matches)
+    if total <= max_show:
+        start, end = 0, total
+    else:
+        center = active_idx if active_idx >= 0 else 0
+        start = max(0, min(center - max_show // 2, total - max_show))
+        end = start + max_show
+    parts: list[str] = []
+    if start > 0:
+        parts.append("[dim]…[/]")
+    for i in range(start, end):
+        label = escape(matches[i] + "/")
+        if i == active_idx:
+            parts.append(f"[bold #1a1b26 on #7dcfff] {label} [/]")
+        else:
+            parts.append(f"[#a9b1d6]{label}[/]")
+    remaining = total - end
+    if remaining > 0:
+        parts.append(t("cwd_more_matches", n=remaining))
+    return "  ".join(parts)
+
+
+class DirectorySuggester(Suggester):
+    """Inline ghost-text directory suggester for PathInput."""
+
+    def __init__(self, base_dir: str = "") -> None:
+        super().__init__(use_cache=False, case_sensitive=True)
+        self.base_dir = base_dir
+
+    async def get_suggestion(self, value: str) -> Optional[str]:
+        if not value:
+            return None
+        if value == "~":
+            return "~/"
+        display_parent, name_prefix, matches = list_dir_completions(value, self.base_dir)
+        if not matches:
+            return None
+        if len(matches) == 1:
+            candidate = f"{display_parent}{matches[0]}/"
+        else:
+            common = os.path.commonprefix(matches)
+            if len(common) > len(name_prefix):
+                candidate = f"{display_parent}{common}"
+            else:
+                candidate = f"{display_parent}{matches[0]}/"
+        if candidate.startswith(value) and candidate != value:
+            return candidate
+        return None
+
+
+class PathInput(Input):
+    """Directory path input with shell-style Tab auto-completion and candidate cycling."""
+
+    def __init__(self, *args, base_dir: str = "", **kwargs) -> None:
+        kwargs.setdefault("suggester", DirectorySuggester(base_dir=base_dir))
+        super().__init__(*args, **kwargs)
+        self.base_dir = base_dir
+        self._cycle_parent: str = ""
+        self._cycle_matches: list[str] = []
+        self._cycle_index: int = -1
+        self._last_completed_value: Optional[str] = None
+
+    def reset_completion_state(self) -> None:
+        self._cycle_parent = ""
+        self._cycle_matches = []
+        self._cycle_index = -1
+        self._last_completed_value = None
+
+    def complete_path(self, reverse: bool = False) -> tuple[bool, Optional[str]]:
+        """Perform Tab directory completion. Returns (changed_or_handled, hint_markup_or_None)."""
+        cur = self.value
+        if (
+            self._cycle_matches
+            and self._last_completed_value is not None
+            and cur == self._last_completed_value
+        ):
+            step = -1 if reverse else 1
+            if self._cycle_index < 0:
+                self._cycle_index = len(self._cycle_matches) - 1 if reverse else 0
+            else:
+                self._cycle_index = (self._cycle_index + step) % len(self._cycle_matches)
+            chosen = f"{self._cycle_parent}{self._cycle_matches[self._cycle_index]}/"
+            self._apply_value(chosen)
+            return True, _format_completion_hint(self._cycle_matches, self._cycle_index)
+
+        display_parent, name_prefix, matches = list_dir_completions(cur, self.base_dir)
+        if not matches:
+            self.reset_completion_state()
+            return True, _format_completion_hint([], -1)
+
+        if len(matches) == 1:
+            self.reset_completion_state()
+            completed = f"{display_parent}{matches[0]}/"
+            self._apply_value(completed)
+            return True, None
+
+        common = os.path.commonprefix(matches)
+        self._cycle_parent = display_parent
+        self._cycle_matches = matches
+        if len(common) > len(name_prefix):
+            self._cycle_index = -1
+            completed = f"{display_parent}{common}"
+            self._apply_value(completed)
+            return True, _format_completion_hint(matches, -1)
+
+        self._cycle_index = len(matches) - 1 if reverse else 0
+        completed = f"{display_parent}{matches[self._cycle_index]}/"
+        self._apply_value(completed)
+        return True, _format_completion_hint(matches, self._cycle_index)
+
+    def _apply_value(self, new_value: str) -> None:
+        self._last_completed_value = new_value
+        self.value = new_value
+        self.cursor_position = len(new_value)
+
+
+class QuickChatInput(Input):
+    """Bottom input bar in the manager screen to start a new session directly."""
+
+    def on_key(self, event: events.Key) -> None:
+        if event.key == "up":
+            event.prevent_default()
+            event.stop()
+            self.app.query_one("#session-list", ListView).focus()
 
 
 class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
@@ -38,7 +230,14 @@ class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
         with Container(id="modal-box"):
             yield Label(t("modal_new_title"), classes="modal-title")
             yield Label(t("modal_new_cwd"), classes="modal-label")
-            yield Input(value=self.default_cwd, id="cwd-input", placeholder="/path/to/workspace")
+            yield PathInput(
+                value=self.default_cwd,
+                base_dir=self.default_cwd,
+                id="cwd-input",
+                placeholder="/path/to/workspace",
+                select_on_focus=False,
+            )
+            yield Static("", id="cwd-completions", markup=True)
             yield Label(t("modal_new_args"), classes="modal-label")
             yield Input(value="", id="args-input", placeholder="--model ... --mode ...")
             with Horizontal(classes="modal-buttons"):
@@ -46,7 +245,53 @@ class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
                 yield Button(t("btn_cancel"), id="cancel-btn")
 
     def on_mount(self) -> None:
-        self.query_one("#cwd-input", Input).focus()
+        inp = self.query_one("#cwd-input", PathInput)
+        inp.focus()
+        inp.cursor_position = len(inp.value)
+
+    def _set_completion_hint(self, markup_text: Optional[str]) -> None:
+        hint = self.query_one("#cwd-completions", Static)
+        if markup_text:
+            hint.update(markup_text)
+            hint.add_class("visible")
+        else:
+            hint.update("")
+            hint.remove_class("visible")
+
+    def on_key(self, event: events.Key) -> None:
+        cwd_inp = self.query_one("#cwd-input", PathInput)
+        args_inp = self.query_one("#args-input", Input)
+        if cwd_inp.has_focus:
+            if event.key == "tab":
+                event.prevent_default()
+                event.stop()
+                _, hint_text = cwd_inp.complete_path(reverse=False)
+                self._set_completion_hint(hint_text)
+                return
+            if event.key == "shift+tab" and cwd_inp._cycle_matches:
+                event.prevent_default()
+                event.stop()
+                _, hint_text = cwd_inp.complete_path(reverse=True)
+                self._set_completion_hint(hint_text)
+                return
+            if event.key == "down":
+                event.prevent_default()
+                event.stop()
+                args_inp.focus()
+                return
+        elif args_inp.has_focus and event.key == "up":
+            event.prevent_default()
+            event.stop()
+            cwd_inp.focus()
+            cwd_inp.cursor_position = len(cwd_inp.value)
+            return
+
+    @on(Input.Changed, "#cwd-input")
+    def _on_cwd_changed(self, event: Input.Changed) -> None:
+        cwd_inp = self.query_one("#cwd-input", PathInput)
+        if event.value != cwd_inp._last_completed_value:
+            cwd_inp.reset_completion_state()
+            self._set_completion_hint(None)
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -57,9 +302,13 @@ class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
 
     @on(Button.Pressed, "#launch-btn")
     def _launch(self) -> None:
-        cwd = self.query_one("#cwd-input", Input).value.strip() or self.default_cwd
+        raw_cwd = self.query_one("#cwd-input", PathInput).value.strip() or self.default_cwd
+        expanded = os.path.expanduser(raw_cwd)
+        if not os.path.isabs(expanded):
+            expanded = os.path.join(self.default_cwd, expanded)
+        cwd = os.path.normpath(expanded)
         args = self.query_one("#args-input", Input).value.strip()
-        self.dismiss((os.path.expanduser(cwd), args))
+        self.dismiss((cwd, args))
 
     @on(Input.Submitted)
     def _submit(self) -> None:
@@ -585,6 +834,40 @@ class AgySessionManagerApp(App):
         color: #7aa2f7;
         margin-bottom: 1;
     }
+    #cwd-completions {
+        height: auto;
+        max-height: 4;
+        padding: 0 1;
+        margin-top: 0;
+        background: #16161e;
+        border: solid #292e42;
+        color: #a9b1d6;
+        display: none;
+    }
+    #cwd-completions.visible {
+        display: block;
+    }
+    #quick-chat-bar {
+        height: 3;
+        background: #1f2335;
+        border-top: solid #292e42;
+        padding: 0 1;
+        align: left middle;
+    }
+    #quick-chat-bar:focus-within {
+        border-top: solid #7aa2f7;
+        background: #24283b;
+    }
+    #quick-chat-cwd {
+        width: auto;
+        height: 1;
+        padding-right: 1;
+        color: #7dcfff;
+    }
+    #quick-chat-input {
+        width: 1fr;
+        background: transparent;
+    }
     #confirm-bar {
         height: auto;
         min-height: 1;
@@ -633,6 +916,7 @@ class AgySessionManagerApp(App):
         Binding("w", "jump_waiting", "Waiting", show=True),
         Binding("v", "split_view", "Split", show=True),
         Binding("t", "toggle_tree", "Tree", show=True),
+        Binding("i", "focus_quick_chat", "Chat", show=True),
         Binding("n", "new_session", "New", show=True),
         Binding("k", "kill_active", "Stop Bg", show=True),
         Binding("r", "rename_selected", "Rename", show=True),
@@ -675,11 +959,20 @@ class AgySessionManagerApp(App):
                 yield Static("", id="preview-header", markup=True)
                 with VerticalScroll(id="preview-scroll"):
                     yield Static("", id="preview-body")
+        with Horizontal(id="quick-chat-bar"):
+            yield Static("", id="quick-chat-cwd", markup=True)
+            yield QuickChatInput(
+                placeholder=t("quick_chat_placeholder"),
+                id="quick-chat-input",
+                compact=True,
+                select_on_focus=False,
+            )
         yield Static("", id="confirm-bar", markup=True)
         yield Static(t("hotkey_bar"), id="hotkey-bar", markup=True)
 
     def on_mount(self) -> None:
         self.query_one("#search-input", Input).can_focus = False
+        self._update_quick_chat_bar()
         self._refresh_data(force=True)
         self.query_one("#session-list", ListView).focus()
         self.set_interval(0.12, self._tick_animation)
@@ -700,7 +993,13 @@ class AgySessionManagerApp(App):
         if self._pending_mode is not None:
             return
         self.launch_cwd = tmux_ctrl.get_launch_cwd()
+        self._update_quick_chat_bar()
         self._refresh_data(force=False)
+
+    def _update_quick_chat_bar(self) -> None:
+        cwd_el = self.query_one("#quick-chat-cwd", Static)
+        short = escape(data.shorten_path(self.launch_cwd, 28))
+        cwd_el.update(f"[bold #7aa2f7]✦[/] [#7dcfff]{short}[/] [bold #7aa2f7]›[/]")
 
     def _update_top_bar(self) -> None:
         scope_el = self.query_one("#scope-badge", Static)
@@ -1459,6 +1758,38 @@ class AgySessionManagerApp(App):
         self.all_workspaces = not self.all_workspaces
         self._refresh_data(force=True)
 
+    def action_focus_quick_chat(self) -> None:
+        if self._pending_mode is not None:
+            self._clear_confirm()
+        inp = self.query_one("#quick-chat-input", QuickChatInput)
+        inp.focus()
+        inp.cursor_position = len(inp.value)
+
+    @on(events.DescendantFocus, "#quick-chat-bar")
+    def _on_quick_chat_focus(self) -> None:
+        if self._pending_mode is not None:
+            self._clear_confirm()
+
+    @on(events.Click, "#quick-chat-cwd")
+    def _on_quick_chat_cwd_click(self) -> None:
+        self.action_focus_quick_chat()
+
+    @on(Input.Submitted, "#quick-chat-input")
+    def _on_quick_chat_submit(self, event: Input.Submitted) -> None:
+        prompt = event.value.strip()
+        if not prompt:
+            return
+        inp = self.query_one("#quick-chat-input", QuickChatInput)
+        inp.value = ""
+        ok = tmux_ctrl.spawn_new_session(cwd=self.launch_cwd, initial_prompt=prompt)
+        if ok:
+            self.query_one("#session-list", ListView).focus()
+            self._refresh_data(force=True)
+        else:
+            inp.value = prompt
+            inp.cursor_position = len(prompt)
+            self.notify(t("notify_quick_chat_fail"), severity="error")
+
     def action_focus_search(self) -> None:
         if self._pending_mode is not None:
             self._clear_confirm()
@@ -1471,6 +1802,10 @@ class AgySessionManagerApp(App):
     def action_clear_search(self) -> None:
         if self._pending_mode is not None:
             self._clear_confirm()
+            return
+        quick_inp = self.query_one("#quick-chat-input", QuickChatInput)
+        if quick_inp.has_focus:
+            self.query_one("#session-list", ListView).focus()
             return
         bar = self.query_one("#search-bar", Container)
         inp = self.query_one("#search-input", Input)
@@ -1507,6 +1842,8 @@ class AgySessionManagerApp(App):
         self.query_one("#hint-badge", Static).update(t("top_hint"))
         self.query_one("#hotkey-bar", Static).update(t("hotkey_bar"))
         self.query_one("#search-input", Input).placeholder = t("search_placeholder")
+        self.query_one("#quick-chat-input", QuickChatInput).placeholder = t("quick_chat_placeholder")
+        self._update_quick_chat_bar()
         self._refresh_data(force=True)
         self.notify(t("notify_lang_switched"), severity="information")
 

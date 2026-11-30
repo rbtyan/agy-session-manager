@@ -32,6 +32,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "[bold #f7768e]w[/] Wait  "
             "[bold #7aa2f7]v[/] Split  "
             "[bold #7aa2f7]t[/] Tree  "
+            "[bold #7aa2f7]i[/] Chat  "
             "[bold #7aa2f7]n[/] New  "
             "[bold #7aa2f7]k[/] Stop  "
             "[bold #7aa2f7]r[/] Rename  "
@@ -41,8 +42,12 @@ STRINGS: dict[str, dict[str, str]] = {
             "[bold #7aa2f7]l[/] 中文  "
             "[bold #e0af68]q[/] Quit"
         ),
+        "quick_chat_placeholder": "Type a prompt & press Enter to start a new session... (i focus / Esc list)",
+        "notify_quick_chat_fail": "Failed to start new session",
         "modal_new_title": "New AGY Session",
-        "modal_new_cwd": "Workspace directory:",
+        "modal_new_cwd": "Workspace directory (Tab to complete, ↓ for flags):",
+        "cwd_no_match": "[dim](no matching directories)[/]",
+        "cwd_more_matches": "[dim]+{n} more[/]",
         "modal_new_args": "Extra agy flags (optional, e.g. --mode plan):",
         "btn_launch": "Launch",
         "btn_cancel": "Cancel",
@@ -157,6 +162,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "[bold #f7768e]w[/] 跳權限  "
             "[bold #7aa2f7]v[/] 並排  "
             "[bold #7aa2f7]t[/] 樹狀  "
+            "[bold #7aa2f7]i[/] 對話  "
             "[bold #7aa2f7]n[/] 新增  "
             "[bold #7aa2f7]k[/] 關閉背景  "
             "[bold #7aa2f7]r[/] 改名  "
@@ -166,8 +172,12 @@ STRINGS: dict[str, dict[str, str]] = {
             "[bold #7aa2f7]l[/] EN  "
             "[bold #e0af68]q[/] 離開"
         ),
+        "quick_chat_placeholder": "直接輸入對話並按 Enter 開啟新對話... (i 聚焦 / Esc 返回列表)",
+        "notify_quick_chat_fail": "開啟新對話失敗",
         "modal_new_title": "新增 AGY Session",
-        "modal_new_cwd": "Workspace 目錄：",
+        "modal_new_cwd": "Workspace 目錄（Tab 自動補全，↓ 切至參數）：",
+        "cwd_no_match": "[dim]（找不到符合的目錄）[/]",
+        "cwd_more_matches": "[dim]另有 {n} 項[/]",
         "modal_new_args": "額外 agy 參數（選填，例如 --mode plan）：",
         "btn_launch": "啟動",
         "btn_cancel": "取消",

@@ -11,11 +11,15 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
-TMUX_SOCKET = "agym"
+TMUX_SOCKET = os.environ.get("AGYM_TMUX_SOCKET") or "agym"
 TMUX_SESSION = "main"
 MANAGER_WINDOW = "manager"
+
+AGYM_LAUNCHER = Path(__file__).resolve().parent / "agym"
+BG_LOG_DIR = Path.home() / ".cache" / "agy-session-manager" / "bg"
+BG_LOG_KEEP = 50
 
 WAITING_PROMPT_RE = re.compile(
     r"(?:"
@@ -40,6 +44,7 @@ class TmuxSessionWindow:
     waiting_for_user: bool = False
     pane_id: str = ""
     window_panes: int = 1
+    pane_pid: int = 0
 
 
 def _run_tmux(*args: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -56,7 +61,7 @@ def _run_tmux(*args: str, check: bool = False) -> subprocess.CompletedProcess:
 
 def list_session_windows() -> list[TmuxSessionWindow]:
     """Return all active agy session panes/windows (excluding the manager window)."""
-    fmt = "#{window_id}\t#{window_name}\t#{pane_id}\t#{window_panes}\t#{@agy_conv_id}\t#{@agy_cwd}\t#{@agy_title}\t#{pane_dead}"
+    fmt = "#{window_id}\t#{window_name}\t#{pane_id}\t#{window_panes}\t#{@agy_conv_id}\t#{@agy_cwd}\t#{@agy_title}\t#{pane_dead}\t#{pane_pid}"
     res = _run_tmux("list-panes", "-s", "-t", TMUX_SESSION, "-F", fmt)
     if res.returncode != 0:
         return []
@@ -64,15 +69,19 @@ def list_session_windows() -> list[TmuxSessionWindow]:
     windows: list[TmuxSessionWindow] = []
     for line in res.stdout.splitlines():
         parts = line.split("\t")
-        if len(parts) < 8:
+        if len(parts) < 9:
             continue
-        wid, wname, pid, wpanes, cid, cwd, title, dead = parts[:8]
+        wid, wname, pid, wpanes, cid, cwd, title, dead, ppid = parts[:9]
         if wname == MANAGER_WINDOW:
             continue
         try:
             pane_count = int(wpanes.strip() or "1")
         except ValueError:
             pane_count = 1
+        try:
+            pane_pid = int(ppid.strip() or "0")
+        except ValueError:
+            pane_pid = 0
         windows.append(
             TmuxSessionWindow(
                 window_id=wid,
@@ -83,9 +92,26 @@ def list_session_windows() -> list[TmuxSessionWindow]:
                 pane_dead=(dead.strip() == "1"),
                 pane_id=pid.strip(),
                 window_panes=pane_count,
+                pane_pid=pane_pid,
             )
         )
     return windows
+
+
+def link_window(w: TmuxSessionWindow, conversation_id: str) -> None:
+    """Tag a pane (and its window, when it is the only pane) with the conversation it runs."""
+    if w.pane_id:
+        _run_tmux("set-option", "-p", "-t", w.pane_id, "@agy_conv_id", conversation_id)
+    if w.window_id and w.window_panes <= 1:
+        _run_tmux("set-option", "-w", "-t", w.window_id, "@agy_conv_id", conversation_id)
+    w.conv_id = conversation_id
+
+
+def _wrap_agy_command(agy_cmd: str) -> str:
+    """Run agy through `agym __run` so a failed launch stays on screen instead of vanishing."""
+    if AGYM_LAUNCHER.is_file():
+        return f"{shlex.quote(str(AGYM_LAUNCHER))} __run {agy_cmd}"
+    return agy_cmd
 
 
 def select_window(window_id: str, pane_id: str = "") -> bool:
@@ -112,7 +138,7 @@ def _spawn_conversation_window(
     target_cwd = cwd if (cwd and Path(cwd).is_dir()) else str(Path.home())
     short_id = conversation_id[:8]
     wname = f"s-{short_id}"
-    cmd = f"agy --conversation {shlex.quote(conversation_id)}"
+    cmd = _wrap_agy_command(f"agy --conversation {shlex.quote(conversation_id)}")
 
     args = ["new-window"]
     if detached:
@@ -244,6 +270,7 @@ def spawn_new_session(cwd: str, extra_args: str = "", initial_prompt: str = "") 
             cmd = f"agy {raw_fallback}"
     else:
         cmd = shlex.join(tokens)
+    cmd = _wrap_agy_command(cmd)
 
     res = _run_tmux(
         "new-window",
@@ -333,27 +360,70 @@ def send_text_to_window(window_id: str, text: str, submit: bool = True) -> bool:
     return True
 
 
-def send_background_prompt(conversation_id: str, cwd: str, text: str) -> bool:
-    """Run a single non-interactive turn on a history session in the background."""
+def _prune_bg_logs() -> None:
+    try:
+        logs = sorted(BG_LOG_DIR.glob("*.log"), key=lambda q: q.stat().st_mtime)
+    except OSError:
+        return
+    for old in logs[:-BG_LOG_KEEP]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+
+
+def send_background_prompt(
+    conversation_id: str,
+    cwd: str,
+    text: str,
+    on_exit: Optional[Callable[[int, str], None]] = None,
+) -> bool:
+    """Run a single non-interactive turn on a history session in the background.
+
+    Output goes to a log file under BG_LOG_DIR. `on_exit(returncode, log_path)` is
+    called from a helper thread once the turn finishes.
+    """
     if not conversation_id or not text or not text.strip():
         return False
     target_cwd = cwd if (cwd and Path(cwd).is_dir()) else str(Path.home())
     env = os.environ.copy()
     env.pop("TMUX", None)
+    log_path = BG_LOG_DIR / f"{conversation_id[:8]}-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}.log"
+    log_f = None
+    try:
+        BG_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        _prune_bg_logs()
+        log_f = open(log_path, "wb")
+    except OSError:
+        log_f = None
     try:
         proc = subprocess.Popen(
             ["agy", "--conversation", conversation_id, f"--print={text}"],
             cwd=target_cwd,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=log_f if log_f is not None else subprocess.DEVNULL,
+            stderr=subprocess.STDOUT if log_f is not None else subprocess.DEVNULL,
             env=env,
             start_new_session=True,
         )
-        threading.Thread(target=proc.wait, daemon=True).start()
-        return True
     except OSError:
+        if log_f is not None:
+            log_f.close()
         return False
+    finally_log = log_f
+
+    def _wait() -> None:
+        rc = proc.wait()
+        if finally_log is not None:
+            finally_log.close()
+        if on_exit is not None:
+            try:
+                on_exit(rc, str(log_path) if finally_log is not None else "")
+            except Exception:
+                pass
+
+    threading.Thread(target=_wait, daemon=True).start()
+    return True
 
 
 def capture_pane(window_id: str, lines: int = 35) -> str:

@@ -8,7 +8,7 @@ An interactive terminal Session Manager for **Google Antigravity CLI (`agy`)**, 
 
 ## Key Features
 
-- **Instant Return to Manager**: Press **`←`** on an empty input line (or **`Alt+←`** / **`Ctrl+←`** anytime) inside any `agy` session window to jump back to the Session Manager while your session continues running in the background.
+- **Instant Return to Manager**: Press **`←`** on an empty input line (or **`Alt+←`** anytime) inside any `agy` session window to jump back to the Session Manager while your session continues running in the background.
 - **Live Status Animations & Permission Alerts**: Integrates read-only with `agy`'s `conversation_summaries.db`, `presence/*.lock`, and live tmux pane inspection:
   - `⚠` (flashing red/amber + `WAITING`): Waiting for user permission/confirmation (pinned to top; press **`w`** to jump through all waiting sessions)
   - `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` (cyan spinner): `RUNNING`
@@ -100,7 +100,7 @@ rm -rf ~/.local/share/agy-session-manager
 | Shortcut | Action |
 | :--- | :--- |
 | **`←`** (empty input) | Return to Session Manager (passes through normally while typing) |
-| **`Alt+←`** / **`Ctrl+←`** | Return to Session Manager immediately, anytime |
+| **`Alt+←`** | Return to Session Manager immediately, anytime |
 
 #### Inside Session Manager TUI
 | Shortcut | Action |
@@ -117,7 +117,7 @@ rm -rf ~/.local/share/agy-session-manager
 | **`t`** | Toggle Fork / Subagent tree view |
 | **`i`** | Focus the bottom quick-chat input bar (or click it directly): type a prompt and press `Enter` to start a new session immediately (`Esc` / `↑` returns to the list) |
 | **`n`** | Launch a new `agy` session (custom workspace with **`Tab`** directory auto-completion & extra flags like `--mode plan`) |
-| **`k`** | Close an active background tmux pane/window (preserves conversation history) |
+| **`k`** | Close an active background tmux pane/window (preserves conversation history): a confirm bar appears, press **`k`** again to confirm, `Esc` to cancel |
 | **`r`** | Rename session (synced to AGY `annotations/<id>.pbtxt` & `conversation_summaries.db`) |
 | **`p`** | Pin / unpin session (`★`) |
 | **`/`** | Open search bar (title, workspace, and FTS5 full-text); `Esc` to clear & close |
@@ -140,12 +140,23 @@ agy-session-manager/
 ├── data.py          # Read-only SQLite / FTS5 / presence lock / transcript / tree & cleanup
 ├── tmux_ctrl.py     # tmux pane/window controller, split view & prompt detection
 ├── install.sh       # Cross-host one-click installer
-└── requirements.txt # Python dependencies (textual)
+├── requirements.txt # Python dependencies (textual)
+└── tests/           # Data-layer unit tests
 ```
 
 - **Read-only browsing (`mode=ro`)** for `~/.gemini/antigravity-cli/conversation_summaries.db` to avoid lock contention.
 - **Sidecar metadata** (aliases, pins, language preference) is stored separately in `~/.config/agy-session-manager/meta.json`.
-- **Deletions** use WAL-safe short transactions (`busy_timeout = 5000`) and close managed tmux panes before removing files.
+- **Deletions** close the managed tmux pane, wait for agy to release its lock, remove files first, then drop the index rows in a WAL-safe short transaction (`busy_timeout = 5000`). Sessions in use by another terminal or a background `agy -p` turn are skipped.
+- **Guards**: a session owned by another agy process is never opened a second time, and a session showing a permission prompt never receives `m` / `c` messages (so the trailing Enter cannot answer the prompt).
+- **Automatic window linking**: sessions started with `n` or the quick-chat bar are matched to their conversation ID through the presence-lock owner process (needs Linux `/proc/locks`; on macOS new windows stay shown as unlinked).
+- **Background message logs**: output of `agy --print` turns sent to history sessions is kept in `~/.cache/agy-session-manager/bg/`, and failures are reported in the UI.
+- **Visible launch failures**: if agy exits with an error within seconds of starting, its window stays open showing the error; if the manager window was closed unexpectedly, running `agym` again recreates it.
+
+## Tests
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
 
 ---
 

@@ -14,6 +14,20 @@ for cmd in python3 tmux; do
   fi
 done
 
+if ! python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'; then
+  echo "Error: Python 3.10+ is required (found $(python3 -V 2>&1))." >&2
+  exit 1
+fi
+
+TMUX_VER="$(tmux -V 2>/dev/null | sed -n 's/^tmux[^0-9]*\([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')"
+if [ -n "$TMUX_VER" ]; then
+  # shellcheck disable=SC2086
+  set -- $TMUX_VER
+  if [ "$1" -lt 3 ] || { [ "$1" -eq 3 ] && [ "$2" -lt 2 ]; }; then
+    echo "Warning: tmux 3.2+ is recommended (found $(tmux -V)); pane tracking and split view may not work." >&2
+  fi
+fi
+
 if ! command -v agy >/dev/null 2>&1; then
   echo "Warning: 'agy' was not found in PATH. Make sure Antigravity CLI is installed." >&2
 fi

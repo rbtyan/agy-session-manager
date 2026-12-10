@@ -52,6 +52,10 @@ case "${1:-}" in
       echo "[agym] Press Enter to close, then run 'agym' again to restart it."
       read -r _ || true
     fi
+    # Detach before the manager window closes so tmux never drops the user into a background agy window
+    if [ -n "${TMUX:-}" ]; then
+      tmx detach-client 2>/dev/null || true
+    fi
     exit "$rc"
     ;;
   -h|--help)
@@ -69,22 +73,24 @@ Shortcuts inside an agy session:
   Alt+←             Return to Session Manager (instant, anytime)
 
 Shortcuts inside Session Manager:
-  Enter             Open / resume / switch to selected session
-  Space             Toggle multi-select on highlighted session
+  Enter             Open / resume session (or expand / collapse workspace group)
+  ← / →             Collapse / expand workspace group (or jump to parent group)
+  Space             Toggle multi-select on session (or all sessions in workspace group)
   a                 Select all / clear selection
   d / Delete        Delete highlighted (or multi-selected): press d again to confirm, Esc to cancel
   m                 Send a message or broadcast to selected session(s)
   c                 Cross-session context handover (editable summary)
   w                 Jump to next session waiting for permission/confirmation (⚠)
   v                 Side-by-side split view (select 2 sessions, or pick 2nd in modal)
-  t                 Toggle fork/subagent tree view
-  i                 Focus bottom quick-chat input (type prompt & press Enter to start a new session)
-  n                 Launch a new agy session (with Tab directory auto-completion)
+  g                 Toggle grouping by workspace directory (on by default; combines with t)
+  t                 Toggle fork/subagent tree view (works inside workspace groups too)
+  i                 Focus bottom quick-chat input (auto-targets highlighted workspace)
+  n / N             n = new session modal (known workspaces + Tab completion); N = instant new in target workspace
   k                 Close an active background session window (press k again to confirm)
   r                 Rename session (synced to AGY annotations & DB)
-  p                 Pin / unpin session
+  p                 Pin / unpin session or workspace group
   /                 Search sessions (title, workspace, and FTS5 full-text)
-  Tab               Toggle All Workspaces / Current Workspace
+  Tab               Toggle All Workspaces / Highlighted Workspace
   l                 Toggle UI language (English / Traditional Chinese; auto-detected by default)
   q                 Exit prompt: q = detach (keep running), k = close all & exit, Esc = cancel
 
@@ -111,9 +117,10 @@ for s in data.fetch_sessions(limit=25):
     ;;
 esac
 
-LANG_PREFIX=""
-[ -n "${AGYM_LANG:-}" ] && LANG_PREFIX="AGYM_LANG=$(printf '%q' "$AGYM_LANG") "
-MANAGER_CMD="${LANG_PREFIX}AGYM_LAUNCH_CWD=$(printf '%q' "$LAUNCH_CWD") $(printf '%q' "$APP_DIR/agym") __manager"
+ENV_PREFIX=""
+[ -n "${AGYM_LANG:-}" ] && ENV_PREFIX="${ENV_PREFIX}AGYM_LANG=$(printf '%q' "$AGYM_LANG") "
+[ -n "${AGYM_TMUX_SOCKET:-}" ] && ENV_PREFIX="${ENV_PREFIX}AGYM_TMUX_SOCKET=$(printf '%q' "$TMUX_SOCKET") "
+MANAGER_CMD="${ENV_PREFIX}AGYM_LAUNCH_CWD=$(printf '%q' "$LAUNCH_CWD") $(printf '%q' "$APP_DIR/agym") __manager"
 
 # Start dedicated tmux server with Session Manager in window 0 if not running
 if ! tmx has-session -t "$TMUX_SESSION" 2>/dev/null; then

@@ -20,7 +20,10 @@ An interactive terminal Session Manager for **Google Antigravity CLI (`agy`)**, 
   - Press **`m`** to send a prompt to one or multiple selected sessions (delivered via safe bracketed paste to live tmux windows, or background `agy --print=...` for history sessions).
   - Press **`c`** to summarize a source session's recent conversation & artifacts in an editable modal and hand it over to another session (`Ctrl+S`).
 - **Side-by-Side Split View (`v`)**: Multi-select 2 sessions and press **`v`** (or press **`v`** on a single session to pick a second one) to place them side-by-side in a single tmux window without restarting active sessions. Supports unsplitting back to standalone windows.
-- **Fork / Subagent Tree View (`t`)**: Toggle parent-child tree hierarchy (`├─` / `└─`) with subagent labels.
+- **Workspace Grouping & Instant Directory Launch (`g`, `n`/`N`, `i`)**:
+  - Sessions are grouped by working directory by default (`g` toggles flat view; persisted in `meta.json`). Collapse/expand groups with `Enter` / `←` / `→`, pin favorite directories with `p` (even when empty), and select whole workspaces with `Space`.
+  - Contextual quick-launch follows the highlighted workspace: press **`N`** (`Shift+N`) to immediately start a new session in that directory, **`i`** to send a first prompt via the bottom quick-chat bar targeting that directory, or **`n`** to open the New Session dialog pre-filled with that directory plus a filterable list of known/pinned workspaces and `Tab` path completion.
+- **Fork / Subagent Tree View (`t`)**: Toggle parent-child tree hierarchy (`├─` / `└─`) with subagent labels (composable with workspace grouping `g`).
 - **Two-Pane Live Preview & Full-Text Search (`/`)**: Parses `transcript.jsonl` on the right pane (or captures live tmux output for unsaved/waiting panes) and searches titles, workspaces, and SQLite FTS5 full-text content.
 - **Single & Batch Deletion (`d`)**: Multi-select with `Space` / `a` and confirm with a second `d` to cleanly remove DB rows, FTS index, `jetbox_summaries_proto.pb` entries, `conversations/`, `brain/`, `annotations/`, `presence/`, cache, and sidecar metadata.
 - **Bilingual UI (English / Traditional Chinese)**: Automatically detects system locale (`LC_ALL` / `LC_MESSAGES` / `LANG`), supports `AGYM_LANG=en|zh`, and lets you toggle live inside the TUI with **`l`** (persisted in `~/.config/agy-session-manager/meta.json`).
@@ -106,22 +109,24 @@ rm -rf ~/.local/share/agy-session-manager
 | Shortcut | Action |
 | :--- | :--- |
 | **`↑` / `↓`** | Navigate list and preview conversation on the right pane |
-| **`Enter`** | Switch to an active background session, or `cd` & resume a history session |
-| **`Space`** | Toggle multi-select on the highlighted session |
+| **`Enter`** | Switch to an active background session, resume a history session, or expand/collapse a workspace group |
+| **`←` / `→`** | Collapse/expand a workspace group (or jump up to the parent workspace group) |
+| **`Space`** | Toggle multi-select on the highlighted session (or all sessions inside a workspace group) |
 | **`a`** | Select all / clear selection |
 | **`d`** / **`Delete`** | Delete highlighted (or multi-selected) session(s): press **`d`** again to confirm, `Esc` to cancel |
 | **`m`** | Send a message or broadcast to highlighted / selected session(s) in a background worker |
 | **`c`** | Cross-session context handover: auto-summarizes recent transcript & artifacts; edit and press `Ctrl+S` to send |
-| **`w`** | Jump to the next session waiting for permission/confirmation (`⚠`) |
+| **`w`** | Jump to the next session waiting for permission/confirmation (`⚠`; auto-expands collapsed groups) |
 | **`v`** | Side-by-side split view: 2 selected sessions split directly; 1 session opens target picker (with unsplit option if already split) |
-| **`t`** | Toggle Fork / Subagent tree view |
-| **`i`** | Focus the bottom quick-chat input bar (or click it directly): type a prompt and press `Enter` to start a new session immediately (`Esc` / `↑` returns to the list) |
-| **`n`** | Launch a new `agy` session (custom workspace with **`Tab`** directory auto-completion & extra flags like `--mode plan`) |
+| **`g`** | Toggle grouping by workspace directory (enabled by default; combines with **`t`**) |
+| **`t`** | Toggle Fork / Subagent tree view (works standalone or inside each workspace group) |
+| **`i`** | Focus the bottom quick-chat input bar (auto-targets highlighted workspace): type a prompt and press `Enter` to start a new session immediately (`Esc` / `↑` returns to the list) |
+| **`n` / `N`** | **`n`**: New session dialog pre-filled with highlighted workspace (known/pinned workspace picker, **`Tab`** directory auto-completion & extra flags); **`N`** (`Shift+N`): launch immediately in highlighted workspace |
 | **`k`** | Close an active background tmux pane/window (preserves conversation history): a confirm bar appears, press **`k`** again to confirm, `Esc` to cancel |
 | **`r`** | Rename session (synced to AGY `annotations/<id>.pbtxt` & `conversation_summaries.db`) |
-| **`p`** | Pin / unpin session (`★`) |
-| **`/`** | Open search bar (title, workspace, and FTS5 full-text); `Esc` to clear & close |
-| **`Tab`** | Toggle `All Workspaces` / `Current Workspace` |
+| **`p`** | Pin / unpin session or workspace directory (`★`) |
+| **`/`** | Open search bar (title, workspace, and FTS5 full-text; auto-expands matching groups); `Esc` to clear & close |
+| **`Tab`** | Toggle `All Workspaces` / `Highlighted Workspace` |
 | **`l`** | Toggle UI language live between English and Traditional Chinese |
 | **`q`** | Exit prompt: **`q`** to detach (keep running), **`k`** to stop all & exit, `Esc` to cancel |
 | **`Esc`** | Cancel confirm bar → close search bar → clear multi-selection |

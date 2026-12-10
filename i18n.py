@@ -13,6 +13,7 @@ STRINGS: dict[str, dict[str, str]] = {
         "scope_all": "All Workspaces",
         "scope_ws": "Workspace: {path}",
         "active_count": "Active: {n}",
+        "group_badge": "By Dir",
         "tree_badge": "Tree",
         "waiting_badge": "⚠ Waiting: {n} (w)",
         "selected_badge": "Selected: {n}",
@@ -21,31 +22,37 @@ STRINGS: dict[str, dict[str, str]] = {
         "sec_history": "HISTORY ({n})",
         "sec_live_windows": "LIVE WINDOWS ({n})",
         "sec_tree": "SESSION TREE ({n})",
+        "ws_no_workspace": "(no workspace)",
+        "ws_missing_tag": "(missing)",
         "empty_list": "No sessions found. Press 'n' to start one.",
         "hotkey_bar": (
-            "[bold #7aa2f7]Enter[/] Open  "
-            "[bold #7aa2f7]Space[/] Select  "
-            "[bold #7aa2f7]a[/] All  "
-            "[bold #f7768e]d[/] Del  "
-            "[bold #7aa2f7]m[/] Msg  "
-            "[bold #7aa2f7]c[/] Handover  "
-            "[bold #f7768e]w[/] Wait  "
-            "[bold #7aa2f7]v[/] Split  "
-            "[bold #7aa2f7]t[/] Tree  "
-            "[bold #7aa2f7]i[/] Chat  "
-            "[bold #7aa2f7]n[/] New  "
-            "[bold #7aa2f7]k[/] Stop  "
-            "[bold #7aa2f7]r[/] Rename  "
-            "[bold #7aa2f7]p[/] Pin  "
-            "[bold #7aa2f7]/[/] Search  "
-            "[bold #7aa2f7]Tab[/] Scope  "
-            "[bold #7aa2f7]l[/] 中文  "
-            "[bold #e0af68]q[/] Quit"
+            "[bold #38bdf8]Enter[/] Open  "
+            "[bold #38bdf8]Space[/] Select  "
+            "[bold #38bdf8]a[/] All  "
+            "[bold #fb7185]d[/] Del  "
+            "[bold #38bdf8]m[/] Msg  "
+            "[bold #38bdf8]c[/] Handover  "
+            "[bold #fb7185]w[/] Wait  "
+            "[bold #38bdf8]v[/] Split  "
+            "[bold #38bdf8]g[/] Dir  "
+            "[bold #38bdf8]t[/] Tree  "
+            "[bold #38bdf8]i[/] Chat  "
+            "[bold #38bdf8]n/N[/] New  "
+            "[bold #38bdf8]k[/] Stop  "
+            "[bold #38bdf8]r[/] Rename  "
+            "[bold #38bdf8]p[/] Pin  "
+            "[bold #38bdf8]/[/] Search  "
+            "[bold #38bdf8]Tab[/] Scope  "
+            "[bold #38bdf8]l[/] 中文  "
+            "[bold #fbbf24]q[/] Quit"
         ),
-        "quick_chat_placeholder": "Type a prompt & press Enter to start a new session... (i focus / Esc list)",
+        "quick_chat_placeholder": "Message to start a new session... (Enter)",
         "notify_quick_chat_fail": "Failed to start new session",
         "modal_new_title": "New AGY Session",
-        "modal_new_cwd": "Workspace directory (Tab to complete, ↓ for flags):",
+        "modal_new_cwd": "Workspace directory (Tab complete, ↓ pick known dir or flags):",
+        "modal_new_known_dirs": "Known / pinned workspaces (↑/↓ pick, Enter launch):",
+        "modal_new_no_known_dirs": "[dim](no matching known workspaces)[/]",
+        "ws_count_badge": "{n} sessions",
         "cwd_no_match": "[dim](no matching directories)[/]",
         "cwd_more_matches": "[dim]+{n} more[/]",
         "modal_new_args": "Extra agy flags (optional, e.g. --mode plan):",
@@ -66,20 +73,20 @@ STRINGS: dict[str, dict[str, str]] = {
         "modal_split_left": 'Left pane: "{title}" ({cid})',
         "modal_split_pick": "Select right pane session (↑/↓ + Enter):",
         "btn_open_split": "Open Split",
-        "split_unsplit_opt": "[bold #e0af68]⊟ Unsplit (move this session back to its own window)[/]",
-        "tag_active": "[#9ece6a](active)[/]",
-        "tag_external": "[#bb9af7](open externally)[/]",
+        "split_unsplit_opt": "[bold #fbbf24]⊟ Unsplit (move this session back to its own window)[/]",
+        "tag_active": "[#4ade80](active)[/]",
+        "tag_external": "[#c084fc](open externally)[/]",
         "tag_history": "[dim](history)[/]",
         "preview_none": "[dim]No session selected[/]",
-        "preview_live_hint": "[#9ece6a]● Live tmux session (press Enter to attach)[/]",
+        "preview_live_hint": "[#4ade80]● Live tmux session (press Enter to attach)[/]",
         "preview_empty_screen": "(empty screen)",
         "preview_no_transcript": "(no transcript yet)",
         "preview_no_preview": "(No transcript preview available)",
-        "status_waiting": "[bold #f7768e]⚠ WAITING FOR PERMISSION / INPUT[/]",
-        "status_running": "[bold #73daca]● RUNNING[/]",
-        "status_background": "[bold #e0af68]◐ BACKGROUND TASK[/]",
-        "status_active_idle": "[bold #9ece6a]● ACTIVE (in background)[/]",
-        "status_external_idle": "[bold #bb9af7]◉ OPEN IN ANOTHER TERMINAL[/]",
+        "status_waiting": "[bold #fb7185]⚠ WAITING FOR PERMISSION / INPUT[/]",
+        "status_running": "[bold #2dd4bf]● RUNNING[/]",
+        "status_background": "[bold #fbbf24]◐ BACKGROUND TASK[/]",
+        "status_active_idle": "[bold #4ade80]● ACTIVE (in background)[/]",
+        "status_external_idle": "[bold #c084fc]◉ OPEN IN ANOTHER TERMINAL[/]",
         "status_history": "[dim]○ HISTORY[/]",
         "lbl_window": "Window:",
         "lbl_dir": "Dir:",
@@ -120,19 +127,19 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_deleted_partial": "Deleted {deleted}, failed {failed}: {err}",
         "notify_deleted_one": "Deleted 1 session.",
         "notify_deleted_many": "Deleted {n} sessions.",
-        "confirm_live_warn": " [bold #e0af68](includes active/running!)[/]",
+        "confirm_live_warn": " [bold #fbbf24](includes active/running!)[/]",
         "confirm_delete_one": (
-            '[bold #f7768e]⚠ Delete "{title}" ({cid})?[/]{warn}  '
-            "[bold #f7768e]\\[d][/] Confirm  [dim]\\[Esc] Cancel[/]"
+            '[bold #fb7185]⚠ Delete "{title}" ({cid})?[/]{warn}  '
+            "[bold #fb7185]\\[d][/] Confirm  [dim]\\[Esc] Cancel[/]"
         ),
         "confirm_delete_many": (
-            "[bold #f7768e]⚠ Delete {n} selected sessions?[/]{warn}  "
-            "[bold #f7768e]\\[d][/] Confirm  [dim]\\[Esc] Cancel[/]"
+            "[bold #fb7185]⚠ Delete {n} selected sessions?[/]{warn}  "
+            "[bold #fb7185]\\[d][/] Confirm  [dim]\\[Esc] Cancel[/]"
         ),
         "confirm_quit": (
-            "[bold #e0af68]Leave AGY Session Manager (active: {n}):[/]  "
-            "[bold #9ece6a]\\[q][/] Detach (keep running)  "
-            "[bold #f7768e]\\[k][/] Stop all & exit  "
+            "[bold #fbbf24]Leave AGY Session Manager (active: {n}):[/]  "
+            "[bold #4ade80]\\[q][/] Detach (keep running)  "
+            "[bold #fb7185]\\[k][/] Stop all & exit  "
             "[dim]\\[Esc] Cancel[/]"
         ),
         "rel_s": "{n}s ago",
@@ -160,17 +167,38 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_handover_wait": '"{title}" is showing a permission prompt; answer it before handing over',
         "notify_delete_ext": "Skipped {n} session(s) in use by another agy process (close them first)",
         "confirm_kill": (
-            '[bold #f7768e]⚠ Close the window of "{title}"?[/] (conversation history is kept)  '
-            "[bold #f7768e]\\[k][/] Confirm  [dim]\\[Esc] Cancel[/]"
+            '[bold #fb7185]⚠ Close the window of "{title}"?[/] (conversation history is kept)  '
+            "[bold #fb7185]\\[k][/] Confirm  [dim]\\[Esc] Cancel[/]"
         ),
         "notify_lang_switched": "Language switched to English",
         "handover_prompt_footer": "Please continue assisting based on the cross-session context above:",
+        "preview_ws_missing": "[bold #fb7185]⚠ Directory does not exist[/]",
+        "preview_ws_pinned": "[bold #fbbf24]★ Pinned workspace[/]",
+        "preview_ws_summary": "Active: {active}  ·  Waiting: {waiting}  ·  Total: {total}",
+        "preview_ws_actions_title": "Quick Actions",
+        "preview_ws_actions_body": (
+            "Enter / ← / →   Expand or collapse this workspace\n"
+            "N               Instantly launch a new session here\n"
+            "n               Open New Session dialog pre-filled with this directory\n"
+            "i               Focus bottom quick-chat to start a session here\n"
+            "p               Pin / unpin this workspace\n"
+            "Space           Select / deselect all sessions in this workspace\n"
+            "Tab             Filter to this workspace / show all"
+        ),
+        "preview_ws_recent_title": "Sessions in this workspace",
+        "preview_ws_no_sessions": "(No sessions in this workspace yet — press N, n, or i to start one)",
+        "notify_ws_pinned": 'Pinned workspace "{name}"',
+        "notify_ws_unpinned": 'Unpinned workspace "{name}"',
+        "notify_ws_no_dir_pin": "Cannot pin the (no workspace) group",
+        "notify_group_on": "Grouped by workspace directory",
+        "notify_group_off": "Switched to flat list view",
     },
     "zh": {
         "top_hint": "Session 內：空白輸入按 ← 或 Alt+← 返回",
         "scope_all": "全部 Workspace",
         "scope_ws": "工作目錄：{path}",
         "active_count": "執行中：{n}",
+        "group_badge": "目錄分組",
         "tree_badge": "樹狀",
         "waiting_badge": "⚠ 待權限：{n} (w)",
         "selected_badge": "已選：{n}",
@@ -179,31 +207,37 @@ STRINGS: dict[str, dict[str, str]] = {
         "sec_history": "歷史紀錄 ({n})",
         "sec_live_windows": "即時視窗 ({n})",
         "sec_tree": "SESSION 樹狀檢視 ({n})",
+        "ws_no_workspace": "（無工作目錄）",
+        "ws_missing_tag": "（目錄不存在）",
         "empty_list": "找不到任何 session，按 'n' 開啟新對話。",
         "hotkey_bar": (
-            "[bold #7aa2f7]Enter[/] 開啟  "
-            "[bold #7aa2f7]Space[/] 多選  "
-            "[bold #7aa2f7]a[/] 全選  "
-            "[bold #f7768e]d[/] 刪除  "
-            "[bold #7aa2f7]m[/] 傳訊  "
-            "[bold #7aa2f7]c[/] 轉交  "
-            "[bold #f7768e]w[/] 跳權限  "
-            "[bold #7aa2f7]v[/] 並排  "
-            "[bold #7aa2f7]t[/] 樹狀  "
-            "[bold #7aa2f7]i[/] 對話  "
-            "[bold #7aa2f7]n[/] 新增  "
-            "[bold #7aa2f7]k[/] 關閉背景  "
-            "[bold #7aa2f7]r[/] 改名  "
-            "[bold #7aa2f7]p[/] 釘選  "
-            "[bold #7aa2f7]/[/] 搜尋  "
-            "[bold #7aa2f7]Tab[/] 範圍  "
-            "[bold #7aa2f7]l[/] EN  "
-            "[bold #e0af68]q[/] 離開"
+            "[bold #38bdf8]Enter[/] 開啟  "
+            "[bold #38bdf8]Space[/] 多選  "
+            "[bold #38bdf8]a[/] 全選  "
+            "[bold #fb7185]d[/] 刪除  "
+            "[bold #38bdf8]m[/] 傳訊  "
+            "[bold #38bdf8]c[/] 轉交  "
+            "[bold #fb7185]w[/] 跳權限  "
+            "[bold #38bdf8]v[/] 並排  "
+            "[bold #38bdf8]g[/] 分組  "
+            "[bold #38bdf8]t[/] 樹狀  "
+            "[bold #38bdf8]i[/] 對話  "
+            "[bold #38bdf8]n/N[/] 新增  "
+            "[bold #38bdf8]k[/] 關閉背景  "
+            "[bold #38bdf8]r[/] 改名  "
+            "[bold #38bdf8]p[/] 釘選  "
+            "[bold #38bdf8]/[/] 搜尋  "
+            "[bold #38bdf8]Tab[/] 範圍  "
+            "[bold #38bdf8]l[/] EN  "
+            "[bold #fbbf24]q[/] 離開"
         ),
-        "quick_chat_placeholder": "直接輸入對話並按 Enter 開啟新對話... (i 聚焦 / Esc 返回列表)",
+        "quick_chat_placeholder": "輸入訊息，按 Enter 開啟新對話...",
         "notify_quick_chat_fail": "開啟新對話失敗",
         "modal_new_title": "新增 AGY Session",
-        "modal_new_cwd": "Workspace 目錄（Tab 自動補全，↓ 切至參數）：",
+        "modal_new_cwd": "Workspace 目錄（Tab 自動補全，↓ 選取常用目錄或參數）：",
+        "modal_new_known_dirs": "常用 / 最近工作目錄（↑/↓ 選擇，Enter 啟動）：",
+        "modal_new_no_known_dirs": "[dim]（無符合的已知工作目錄）[/]",
+        "ws_count_badge": "{n} 個",
         "cwd_no_match": "[dim]（找不到符合的目錄）[/]",
         "cwd_more_matches": "[dim]另有 {n} 項[/]",
         "modal_new_args": "額外 agy 參數（選填，例如 --mode plan）：",
@@ -224,20 +258,20 @@ STRINGS: dict[str, dict[str, str]] = {
         "modal_split_left": '左側視窗："{title}" ({cid})',
         "modal_split_pick": "選擇右側視窗 session (↑/↓ + Enter)：",
         "btn_open_split": "開啟並排",
-        "split_unsplit_opt": "[bold #e0af68]⊟ 取消並排（將此 session 拆回獨立視窗）[/]",
-        "tag_active": "[#9ece6a](執行中)[/]",
-        "tag_external": "[#bb9af7](外部開啟)[/]",
+        "split_unsplit_opt": "[bold #fbbf24]⊟ 取消並排（將此 session 拆回獨立視窗）[/]",
+        "tag_active": "[#4ade80](執行中)[/]",
+        "tag_external": "[#c084fc](外部開啟)[/]",
         "tag_history": "[dim](歷史)[/]",
         "preview_none": "[dim]尚未選取 session[/]",
-        "preview_live_hint": "[#9ece6a]● 即時 tmux session（按 Enter 切換進入）[/]",
+        "preview_live_hint": "[#4ade80]● 即時 tmux session（按 Enter 切換進入）[/]",
         "preview_empty_screen": "(空白畫面)",
         "preview_no_transcript": "(尚無對話紀錄)",
         "preview_no_preview": "(無可用預覽內容)",
-        "status_waiting": "[bold #f7768e]⚠ 等待權限確認 / 輸入[/]",
-        "status_running": "[bold #73daca]● 執行中 (RUNNING)[/]",
-        "status_background": "[bold #e0af68]◐ 背景任務執行中[/]",
-        "status_active_idle": "[bold #9ece6a]● 背景待命中 (ACTIVE)[/]",
-        "status_external_idle": "[bold #bb9af7]◉ 於其他終端開啟中[/]",
+        "status_waiting": "[bold #fb7185]⚠ 等待權限確認 / 輸入[/]",
+        "status_running": "[bold #2dd4bf]● 執行中 (RUNNING)[/]",
+        "status_background": "[bold #fbbf24]◐ 背景任務執行中[/]",
+        "status_active_idle": "[bold #4ade80]● 背景待命中 (ACTIVE)[/]",
+        "status_external_idle": "[bold #c084fc]◉ 於其他終端開啟中[/]",
         "status_history": "[dim]○ 歷史紀錄[/]",
         "lbl_window": "視窗：",
         "lbl_dir": "目錄：",
@@ -278,19 +312,19 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_deleted_partial": "已刪除 {deleted} 個，失敗 {failed} 個：{err}",
         "notify_deleted_one": "已刪除 1 個 session。",
         "notify_deleted_many": "已刪除 {n} 個 sessions。",
-        "confirm_live_warn": " [bold #e0af68]（包含執行中項目！）[/]",
+        "confirm_live_warn": " [bold #fbbf24]（包含執行中項目！）[/]",
         "confirm_delete_one": (
-            '[bold #f7768e]⚠ 確定刪除 "{title}" ({cid})？[/]{warn}  '
-            "[bold #f7768e]\\[d][/] 確認刪除  [dim]\\[Esc] 取消[/]"
+            '[bold #fb7185]⚠ 確定刪除 "{title}" ({cid})？[/]{warn}  '
+            "[bold #fb7185]\\[d][/] 確認刪除  [dim]\\[Esc] 取消[/]"
         ),
         "confirm_delete_many": (
-            "[bold #f7768e]⚠ 確定刪除已選的 {n} 個 sessions？[/]{warn}  "
-            "[bold #f7768e]\\[d][/] 確認刪除  [dim]\\[Esc] 取消[/]"
+            "[bold #fb7185]⚠ 確定刪除已選的 {n} 個 sessions？[/]{warn}  "
+            "[bold #fb7185]\\[d][/] 確認刪除  [dim]\\[Esc] 取消[/]"
         ),
         "confirm_quit": (
-            "[bold #e0af68]離開 AGY Session Manager（背景執行中：{n}）：[/]  "
-            "[bold #9ece6a]\\[q][/] 保持背景執行 (detach)  "
-            "[bold #f7768e]\\[k][/] 全部關閉並離開  "
+            "[bold #fbbf24]離開 AGY Session Manager（背景執行中：{n}）：[/]  "
+            "[bold #4ade80]\\[q][/] 保持背景執行 (detach)  "
+            "[bold #fb7185]\\[k][/] 全部關閉並離開  "
             "[dim]\\[Esc] 取消[/]"
         ),
         "rel_s": "{n} 秒前",
@@ -318,11 +352,31 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_handover_wait": '"{title}" 正在顯示權限提示，請先處理後再轉交',
         "notify_delete_ext": "略過 {n} 個正被其他 agy 行程使用的 session（請先關閉）",
         "confirm_kill": (
-            '[bold #f7768e]⚠ 確定關閉 "{title}" 的視窗？[/]（保留對話紀錄）  '
-            "[bold #f7768e]\\[k][/] 確認關閉  [dim]\\[Esc] 取消[/]"
+            '[bold #fb7185]⚠ 確定關閉 "{title}" 的視窗？[/]（保留對話紀錄）  '
+            "[bold #fb7185]\\[k][/] 確認關閉  [dim]\\[Esc] 取消[/]"
         ),
         "notify_lang_switched": "已切換語言為繁體中文",
         "handover_prompt_footer": "請根據以上來自另一個 session 的上下文繼續協助：",
+        "preview_ws_missing": "[bold #fb7185]⚠ 目錄已不存在[/]",
+        "preview_ws_pinned": "[bold #fbbf24]★ 已釘選工作目錄[/]",
+        "preview_ws_summary": "執行中：{active}  ·  待確認：{waiting}  ·  共 {total} 個",
+        "preview_ws_actions_title": "快速操作",
+        "preview_ws_actions_body": (
+            "Enter / ← / →   展開或折疊此工作目錄\n"
+            "N               直接在此目錄一鍵開啟新 session\n"
+            "n               開啟新增視窗（自動帶入此目錄與額外參數）\n"
+            "i               聚焦底部快速對話列，直接在此目錄開始新對話\n"
+            "p               釘選 / 取消釘選此工作目錄\n"
+            "Space           全選 / 取消選取此目錄下的所有 session\n"
+            "Tab             僅顯示此工作目錄 / 顯示全部"
+        ),
+        "preview_ws_recent_title": "此目錄的 Sessions",
+        "preview_ws_no_sessions": "（此目錄尚無 session — 按 N、n 或 i 即可快速開啟）",
+        "notify_ws_pinned": '已釘選工作目錄 "{name}"',
+        "notify_ws_unpinned": '已取消釘選工作目錄 "{name}"',
+        "notify_ws_no_dir_pin": "無法釘選「無工作目錄」群組",
+        "notify_group_on": "已切換為工作目錄分組檢視",
+        "notify_group_off": "已切換為一般列表檢視",
     },
 }
 

@@ -149,6 +149,20 @@ def format_relative_time(ts: float) -> str:
     return i18n.t("rel_y", n=diff // (86400 * 365))
 
 
+def normalize_workspace_path(path: str) -> str:
+    """Normalize a workspace path for consistent grouping and comparison."""
+    raw = (path or "").strip()
+    if not raw:
+        return ""
+    expanded = os.path.expanduser(raw)
+    try:
+        if os.path.exists(expanded):
+            return os.path.realpath(expanded)
+    except OSError:
+        pass
+    return os.path.normpath(expanded)
+
+
 def shorten_path(path: str, max_len: int = 36) -> str:
     if not path:
         return "(no workspace)"
@@ -167,18 +181,25 @@ def shorten_path(path: str, max_len: int = 36) -> str:
 
 
 def load_meta() -> dict:
+    defaults = {
+        "aliases": {},
+        "pinned": [],
+        "group_by_workspace": True,
+        "pinned_workspaces": [],
+        "collapsed_workspaces": [],
+    }
     if not META_PATH.exists():
-        return {"aliases": {}, "pinned": []}
+        return dict(defaults)
     try:
         with META_PATH.open("r", encoding="utf-8") as f:
             data = json.load(f)
         if not isinstance(data, dict):
-            return {"aliases": {}, "pinned": []}
-        data.setdefault("aliases", {})
-        data.setdefault("pinned", [])
+            return dict(defaults)
+        for k, v in defaults.items():
+            data.setdefault(k, list(v) if isinstance(v, list) else (dict(v) if isinstance(v, dict) else v))
         return data
     except Exception:
-        return {"aliases": {}, "pinned": []}
+        return dict(defaults)
 
 
 def save_meta(meta: dict) -> None:
@@ -187,6 +208,59 @@ def save_meta(meta: dict) -> None:
     with tmp.open("w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
     tmp.replace(META_PATH)
+
+
+def get_group_by_workspace() -> bool:
+    return bool(load_meta().get("group_by_workspace", True))
+
+
+def set_group_by_workspace(enabled: bool) -> None:
+    meta = load_meta()
+    meta["group_by_workspace"] = bool(enabled)
+    save_meta(meta)
+
+
+def get_pinned_workspaces() -> set[str]:
+    raw = load_meta().get("pinned_workspaces", [])
+    if not isinstance(raw, list):
+        return set()
+    return {normalize_workspace_path(str(p)) for p in raw if str(p).strip()}
+
+
+def toggle_pin_workspace(workspace_path: str) -> bool:
+    norm = normalize_workspace_path(workspace_path)
+    if not norm:
+        return False
+    meta = load_meta()
+    pinned = [normalize_workspace_path(str(p)) for p in meta.get("pinned_workspaces", []) if str(p).strip()]
+    pinned = list(dict.fromkeys(p for p in pinned if p))
+    if norm in pinned:
+        pinned.remove(norm)
+        is_pinned = False
+    else:
+        pinned.append(norm)
+        is_pinned = True
+    meta["pinned_workspaces"] = pinned
+    save_meta(meta)
+    return is_pinned
+
+
+def get_collapsed_workspaces() -> set[str]:
+    raw = load_meta().get("collapsed_workspaces", [])
+    if not isinstance(raw, list):
+        return set()
+    result: set[str] = set()
+    for item in raw:
+        s = str(item)
+        result.add(normalize_workspace_path(s) if s.strip() else "")
+    return result
+
+
+def set_collapsed_workspaces(collapsed: set[str]) -> None:
+    meta = load_meta()
+    normalized = sorted({normalize_workspace_path(p) if p.strip() else "" for p in collapsed})
+    meta["collapsed_workspaces"] = normalized
+    save_meta(meta)
 
 
 def toggle_pin(conversation_id: str) -> bool:
@@ -556,6 +630,214 @@ def fetch_sessions(
         )
 
     return results
+
+
+@dataclasses.dataclass
+class WorkspaceGroup:
+    norm_path: str  # "" for sessions without a workspace
+    display_path: str
+    sessions: list[SessionInfo] = dataclasses.field(default_factory=list)
+    unlinked_windows: list[object] = dataclasses.field(default_factory=list)
+    pinned: bool = False
+    exists: bool = False
+    is_launch_cwd: bool = False
+
+    @property
+    def display_name(self) -> str:
+        if not self.norm_path:
+            return ""
+        name = Path(self.norm_path).name
+        return name or self.norm_path
+
+    @property
+    def total_count(self) -> int:
+        return len(self.sessions) + len(self.unlinked_windows)
+
+    @property
+    def waiting_count(self) -> int:
+        s_wait = sum(1 for s in self.sessions if s.state_kind == "waiting")
+        u_wait = sum(1 for w in self.unlinked_windows if getattr(w, "waiting_for_user", False))
+        return s_wait + u_wait
+
+    @property
+    def running_count(self) -> int:
+        return sum(1 for s in self.sessions if s.state_kind in ("running", "background"))
+
+    @property
+    def active_count(self) -> int:
+        s_act = sum(
+            1
+            for s in self.sessions
+            if s.is_active_in_tmux or s.state_kind in ("waiting", "running", "background")
+        )
+        return s_act + len(self.unlinked_windows)
+
+    @property
+    def latest_ts(self) -> float:
+        ts = max((s.last_modified_ts for s in self.sessions), default=0.0)
+        if self.unlinked_windows and ts <= 0.0:
+            return time.time()
+        return ts
+
+
+@dataclasses.dataclass
+class WorkspaceSummary:
+    norm_path: str
+    session_count: int = 0
+    latest_ts: float = 0.0
+    pinned: bool = False
+    is_current: bool = False
+
+    @property
+    def display_name(self) -> str:
+        name = Path(self.norm_path).name
+        return name or self.norm_path
+
+
+def group_sessions_by_workspace(
+    sessions: list[SessionInfo],
+    unlinked_windows: Optional[list[object]] = None,
+    pinned_workspaces: Optional[set[str]] = None,
+    launch_cwd: str = "",
+    include_empty_pinned: bool = True,
+) -> list[WorkspaceGroup]:
+    """Group sessions and unlinked tmux windows by normalized workspace directory."""
+    pinned_set = {normalize_workspace_path(p) for p in (pinned_workspaces or set()) if p and p.strip()}
+    norm_launch = normalize_workspace_path(launch_cwd) if launch_cwd else ""
+
+    groups_by_path: dict[str, WorkspaceGroup] = {}
+
+    def _get_group(raw_path: str) -> WorkspaceGroup:
+        norm = normalize_workspace_path(raw_path)
+        g = groups_by_path.get(norm)
+        if g is None:
+            g = WorkspaceGroup(
+                norm_path=norm,
+                display_path=raw_path.strip() or norm,
+                pinned=(norm in pinned_set) if norm else False,
+                exists=(os.path.isdir(norm) if norm else False),
+                is_launch_cwd=(bool(norm_launch) and norm == norm_launch),
+            )
+            groups_by_path[norm] = g
+        return g
+
+    for s in sessions:
+        _get_group(s.workspace_path).sessions.append(s)
+
+    for w in unlinked_windows or []:
+        _get_group(str(getattr(w, "cwd", "") or "")).unlinked_windows.append(w)
+
+    if include_empty_pinned:
+        for p in pinned_set:
+            if p and p not in groups_by_path:
+                _get_group(p)
+
+    groups = list(groups_by_path.values())
+    for g in groups:
+        g.sessions.sort(
+            key=lambda s: (
+                s.state_kind != "waiting",
+                not (s.is_active_in_tmux or s.state_kind in ("running", "background")),
+                not s.pinned,
+                -s.last_modified_ts,
+            )
+        )
+        g.unlinked_windows.sort(key=lambda w: (not getattr(w, "waiting_for_user", False), str(getattr(w, "window_name", ""))))
+
+    groups.sort(
+        key=lambda g: (
+            g.waiting_count == 0,
+            not g.pinned,
+            g.active_count == 0,
+            g.norm_path == "",
+            not g.is_launch_cwd,
+            -g.latest_ts,
+            g.norm_path.lower(),
+        )
+    )
+    return groups
+
+
+def list_known_workspaces(
+    current_cwd: str = "",
+    extra_paths: Optional[list[str]] = None,
+    only_existing: bool = True,
+) -> list[WorkspaceSummary]:
+    """Return known workspaces aggregated from AGY history, pins, and current/extra paths."""
+    pinned_set = get_pinned_workspaces()
+    norm_current = normalize_workspace_path(current_cwd) if current_cwd else ""
+
+    summaries: dict[str, WorkspaceSummary] = {}
+
+    def _ensure(raw_path: str) -> Optional[WorkspaceSummary]:
+        norm = normalize_workspace_path(raw_path)
+        if not norm:
+            return None
+        if only_existing and not os.path.isdir(norm):
+            return None
+        item = summaries.get(norm)
+        if item is None:
+            item = WorkspaceSummary(
+                norm_path=norm,
+                pinned=(norm in pinned_set),
+                is_current=(bool(norm_current) and norm == norm_current),
+            )
+            summaries[norm] = item
+        return item
+
+    conn = _connect_ro()
+    if conn is not None:
+        try:
+            rows = conn.execute(
+                """
+                SELECT conversation_id, workspace_uris, last_modified_time, app_data_dir
+                FROM conversation_summaries
+                WHERE killed = 0
+                """
+            ).fetchall()
+            for r in rows:
+                cid = r["conversation_id"]
+                app_dir = str(r["app_data_dir"] or "")
+                if (
+                    cid
+                    and app_dir in ("", "antigravity-cli")
+                    and not (CONVERSATIONS_DIR / f"{cid}.db").exists()
+                    and not (BRAIN_DIR / cid).exists()
+                ):
+                    continue
+                ws = parse_workspace_uri(r["workspace_uris"] or "")
+                if not ws:
+                    continue
+                item = _ensure(ws)
+                if item is None:
+                    continue
+                item.session_count += 1
+                ts = parse_timestamp(str(r["last_modified_time"] or ""))
+                if ts > item.latest_ts:
+                    item.latest_ts = ts
+        except sqlite3.Error:
+            pass
+        finally:
+            conn.close()
+
+    for p in pinned_set:
+        _ensure(p)
+    if current_cwd:
+        _ensure(current_cwd)
+    for p in extra_paths or []:
+        if p:
+            _ensure(p)
+
+    result = list(summaries.values())
+    result.sort(
+        key=lambda w: (
+            not w.is_current,
+            not w.pinned,
+            -w.latest_ts,
+            w.norm_path.lower(),
+        )
+    )
+    return result
 
 
 def build_session_tree(sessions: list[SessionInfo]) -> list[tuple[SessionInfo, str]]:

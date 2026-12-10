@@ -213,5 +213,96 @@ class TreeTests(unittest.TestCase):
         self.assertEqual(dict((s.conversation_id, p) for s, p in rows)["b"], "└─ ")
 
 
+class WorkspaceGroupingTests(DataTestCase):
+    def test_normalize_workspace_path(self) -> None:
+        real_dir = Path(self._tmp.name) / "real_proj"
+        real_dir.mkdir()
+        link_dir = Path(self._tmp.name) / "link_proj"
+        link_dir.symlink_to(real_dir)
+
+        expected = os.path.realpath(str(real_dir))
+        self.assertEqual(data.normalize_workspace_path(str(real_dir) + "/"), expected)
+        self.assertEqual(data.normalize_workspace_path(str(link_dir)), expected)
+        self.assertEqual(data.normalize_workspace_path(""), "")
+        self.assertEqual(data.normalize_workspace_path("/no/such/dir/"), "/no/such/dir")
+
+    def test_meta_workspace_preferences(self) -> None:
+        self.assertTrue(data.get_group_by_workspace())
+        data.set_group_by_workspace(False)
+        self.assertFalse(data.get_group_by_workspace())
+
+        ws_a = str(Path(self._tmp.name) / "proj_a")
+        Path(ws_a).mkdir()
+        self.assertTrue(data.toggle_pin_workspace(ws_a + "/"))
+        self.assertEqual(data.get_pinned_workspaces(), {os.path.realpath(ws_a)})
+        self.assertFalse(data.toggle_pin_workspace(ws_a))
+        self.assertEqual(data.get_pinned_workspaces(), set())
+
+        data.set_collapsed_workspaces({ws_a, ""})
+        self.assertEqual(data.get_collapsed_workspaces(), {os.path.realpath(ws_a), ""})
+
+    def test_group_sessions_sorting_and_empty_pinned(self) -> None:
+        root = Path(self._tmp.name)
+        d_wait = root / "w_proj"
+        d_pin = root / "p_proj"
+        d_act = root / "a_proj"
+        d_old = root / "o_proj"
+        for d in (d_wait, d_pin, d_act, d_old):
+            d.mkdir()
+
+        now = time.time()
+        s_wait = data.SessionInfo("s1", "wait", "", 1, "", now - 500, str(d_wait), "CASCADE_RUN_STATUS_WAITING", False, waiting_for_user=True)
+        s_act = data.SessionInfo("s2", "act", "", 1, "", now - 300, str(d_act), "CASCADE_RUN_STATUS_IDLE", False, tmux_window_id="@1")
+        s_old = data.SessionInfo("s3", "old", "", 1, "", now - 10, str(d_old), "CASCADE_RUN_STATUS_IDLE", False)
+        s_none = data.SessionInfo("s4", "none", "", 1, "", now - 5, "", "CASCADE_RUN_STATUS_IDLE", False)
+
+        groups = data.group_sessions_by_workspace(
+            sessions=[s_old, s_none, s_act, s_wait],
+            pinned_workspaces={str(d_pin)},
+            launch_cwd=str(d_old),
+            include_empty_pinned=True,
+        )
+        order = [g.norm_path for g in groups]
+        self.assertEqual(
+            order,
+            [
+                os.path.realpath(str(d_wait)),
+                os.path.realpath(str(d_pin)),
+                os.path.realpath(str(d_act)),
+                os.path.realpath(str(d_old)),
+                "",
+            ],
+        )
+        self.assertEqual(groups[1].total_count, 0)
+        self.assertTrue(groups[1].pinned)
+
+    def test_list_known_workspaces(self) -> None:
+        root = Path(self._tmp.name)
+        d1 = root / "proj1"
+        d2 = root / "proj2"
+        d_pin = root / "proj_pin"
+        for d in (d1, d2, d_pin):
+            d.mkdir()
+        self.add("c1", ws=str(d1), minutes_ago=10)
+        self.add("c2", ws=str(d1), minutes_ago=5)
+        self.add("c3", ws=str(d2), minutes_ago=1)
+        self.add("c4", ws=str(root / "deleted_dir"), minutes_ago=0)
+        data.toggle_pin_workspace(str(d_pin))
+
+        known = data.list_known_workspaces(current_cwd=str(d1), only_existing=True)
+        paths = [w.norm_path for w in known]
+        self.assertEqual(
+            paths,
+            [
+                os.path.realpath(str(d1)),
+                os.path.realpath(str(d_pin)),
+                os.path.realpath(str(d2)),
+            ],
+        )
+        self.assertEqual(known[0].session_count, 2)
+        self.assertTrue(known[0].is_current)
+        self.assertTrue(known[1].pinned)
+
+
 if __name__ == "__main__":
     unittest.main()

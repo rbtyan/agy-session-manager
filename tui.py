@@ -105,9 +105,9 @@ def _format_completion_hint(matches: list[str], active_idx: int) -> str:
     for i in range(start, end):
         label = escape(matches[i] + "/")
         if i == active_idx:
-            parts.append(f"[bold #1a1b26 on #7dcfff] {label} [/]")
+            parts.append(f"[bold #09090b on #38bdf8] {label} [/]")
         else:
-            parts.append(f"[#a9b1d6]{label}[/]")
+            parts.append(f"[#a1a1aa]{label}[/]")
     remaining = total - end
     if remaining > 0:
         parts.append(t("cwd_more_matches", n=remaining))
@@ -218,17 +218,63 @@ class QuickChatInput(Input):
             self.app.query_one("#session-list", ListView).focus()
 
 
+def _split_workspace_label(norm_path: str) -> tuple[str, str]:
+    """Return (folder_display_name, shortened_parent_path) for compact workspace rows."""
+    if not norm_path:
+        return (t("ws_no_workspace"), "")
+    home = str(Path.home())
+    if norm_path == home:
+        return ("~", "")
+    if norm_path == "/":
+        return ("/", "")
+    p = Path(norm_path)
+    name = p.name or norm_path
+    parent_str = str(p.parent)
+    if parent_str == norm_path:
+        return (name, "")
+    return (name, data.shorten_path(parent_str, 24))
+
+
+class KnownWorkspaceItem(ListItem):
+    """Row inside NewSessionModal representing a known/pinned workspace."""
+
+    def __init__(self, summary: Optional[data.WorkspaceSummary], empty_label: str = "") -> None:
+        super().__init__()
+        self.summary = summary
+        if summary is None:
+            self.disabled = True
+            self._text = empty_label
+        else:
+            name, parent_short = _split_workspace_label(summary.norm_path)
+            pin = "[bold #fbbf24]★ [/]" if summary.pinned else ""
+            cur = "[bold #4ade80]● [/]" if summary.is_current else ""
+            name_style = "bold #fbbf24" if summary.pinned else "bold #7dd3fc"
+            parent_bit = f" [dim #71717a]{escape(parent_short)}[/]" if parent_short else ""
+            cnt_bit = f" [dim]· {t('ws_count_badge', n=summary.session_count)}[/]" if summary.session_count else ""
+            self._text = f"{cur}{pin}[{name_style}]{escape(name)}[/]{parent_bit}{cnt_bit}"
+
+    def compose(self) -> ComposeResult:
+        yield Static(self._text, markup=True)
+
+
 class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
-    """Modal to launch a new agy session."""
+    """Modal to launch a new agy session with known-workspace picker & Tab path completion."""
 
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
-    def __init__(self, default_cwd: str) -> None:
+    def __init__(
+        self,
+        default_cwd: str,
+        known_workspaces: Optional[list[data.WorkspaceSummary]] = None,
+    ) -> None:
         super().__init__()
         self.default_cwd = default_cwd
+        self.known_workspaces: list[data.WorkspaceSummary] = known_workspaces or []
+        self._list_synced_value: Optional[str] = None
+        self._rebuilding_ws: bool = False
 
     def compose(self) -> ComposeResult:
-        with Container(id="modal-box"):
+        with Container(id="new-modal-box"):
             yield Label(t("modal_new_title"), classes="modal-title")
             yield Label(t("modal_new_cwd"), classes="modal-label")
             yield PathInput(
@@ -239,6 +285,9 @@ class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
                 select_on_focus=False,
             )
             yield Static("", id="cwd-completions", markup=True)
+            if self.known_workspaces:
+                yield Label(t("modal_new_known_dirs"), classes="modal-label")
+                yield ListView(id="known-ws-list")
             yield Label(t("modal_new_args"), classes="modal-label")
             yield Input(value="", id="args-input", placeholder="--model ... --mode ...")
             with Horizontal(classes="modal-buttons"):
@@ -246,9 +295,56 @@ class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
                 yield Button(t("btn_cancel"), id="cancel-btn")
 
     def on_mount(self) -> None:
+        if self.known_workspaces:
+            self._populate_known_workspaces("")
         inp = self.query_one("#cwd-input", PathInput)
         inp.focus()
         inp.cursor_position = len(inp.value)
+
+    def _populate_known_workspaces(self, query: str) -> None:
+        if not self.known_workspaces:
+            return
+        lv = self.query_one("#known-ws-list", ListView)
+        q = query.strip()
+        if not q or q == self.default_cwd:
+            matched = list(self.known_workspaces)
+        else:
+            q_low = q.lower()
+            q_exp = os.path.expanduser(q).lower()
+            matched = [
+                w
+                for w in self.known_workspaces
+                if q_low in w.norm_path.lower()
+                or q_exp in w.norm_path.lower()
+                or q_low in data.shorten_path(w.norm_path, 60).lower()
+            ]
+        self._rebuilding_ws = True
+        try:
+            lv.clear()
+            if matched:
+                for w in matched[:30]:
+                    lv.append(KnownWorkspaceItem(w))
+            else:
+                lv.append(KnownWorkspaceItem(None, empty_label=t("modal_new_no_known_dirs")))
+        finally:
+            self._rebuilding_ws = False
+
+    def _known_ws_has_items(self) -> bool:
+        if not self.known_workspaces:
+            return False
+        lv = self.query_one("#known-ws-list", ListView)
+        return any(isinstance(c, KnownWorkspaceItem) and not c.disabled for c in lv.children)
+
+    def _sync_cwd_from_item(self, item: KnownWorkspaceItem) -> None:
+        if item.summary is None:
+            return
+        cwd_inp = self.query_one("#cwd-input", PathInput)
+        val = item.summary.norm_path
+        self._list_synced_value = val
+        cwd_inp.reset_completion_state()
+        self._set_completion_hint(None)
+        cwd_inp.value = val
+        cwd_inp.cursor_position = len(val)
 
     def _set_completion_hint(self, markup_text: Optional[str]) -> None:
         hint = self.query_one("#cwd-completions", Static)
@@ -262,6 +358,8 @@ class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
     def on_key(self, event: events.Key) -> None:
         cwd_inp = self.query_one("#cwd-input", PathInput)
         args_inp = self.query_one("#args-input", Input)
+        ws_lv = self.query_one("#known-ws-list", ListView) if self.known_workspaces else None
+
         if cwd_inp.has_focus:
             if event.key == "tab":
                 event.prevent_default()
@@ -278,21 +376,73 @@ class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
             if event.key == "down":
                 event.prevent_default()
                 event.stop()
+                if ws_lv is not None and self._known_ws_has_items():
+                    ws_lv.index = 0
+                    ws_lv.focus()
+                    cur = ws_lv.highlighted_child
+                    if isinstance(cur, KnownWorkspaceItem):
+                        self._sync_cwd_from_item(cur)
+                else:
+                    args_inp.focus()
+                return
+        elif ws_lv is not None and ws_lv.has_focus:
+            if event.key == "up" and (ws_lv.index is None or ws_lv.index <= 0):
+                event.prevent_default()
+                event.stop()
+                cwd_inp.focus()
+                cwd_inp.cursor_position = len(cwd_inp.value)
+                return
+            if event.key == "down" and ws_lv.index is not None and ws_lv.index >= len(ws_lv.children) - 1:
+                event.prevent_default()
+                event.stop()
+                args_inp.focus()
+                return
+            if event.key == "tab":
+                event.prevent_default()
+                event.stop()
                 args_inp.focus()
                 return
         elif args_inp.has_focus and event.key == "up":
             event.prevent_default()
             event.stop()
-            cwd_inp.focus()
-            cwd_inp.cursor_position = len(cwd_inp.value)
+            if ws_lv is not None and self._known_ws_has_items():
+                ws_lv.index = len(ws_lv.children) - 1
+                ws_lv.focus()
+                cur = ws_lv.highlighted_child
+                if isinstance(cur, KnownWorkspaceItem):
+                    self._sync_cwd_from_item(cur)
+            else:
+                cwd_inp.focus()
+                cwd_inp.cursor_position = len(cwd_inp.value)
             return
+
+    @on(ListView.Highlighted, "#known-ws-list")
+    def _on_ws_highlighted(self, event: ListView.Highlighted) -> None:
+        if self._rebuilding_ws:
+            return
+        if isinstance(event.item, KnownWorkspaceItem) and not event.item.disabled:
+            ws_lv = self.query_one("#known-ws-list", ListView)
+            if ws_lv.has_focus:
+                self._sync_cwd_from_item(event.item)
+
+    @on(ListView.Selected, "#known-ws-list")
+    def _on_ws_selected(self, event: ListView.Selected) -> None:
+        if isinstance(event.item, KnownWorkspaceItem) and not event.item.disabled:
+            self._sync_cwd_from_item(event.item)
+            self._launch()
 
     @on(Input.Changed, "#cwd-input")
     def _on_cwd_changed(self, event: Input.Changed) -> None:
         cwd_inp = self.query_one("#cwd-input", PathInput)
+        if self._list_synced_value is not None and event.value == self._list_synced_value:
+            self._list_synced_value = None
+            return
+        self._list_synced_value = None
         if event.value != cwd_inp._last_completed_value:
             cwd_inp.reset_completion_state()
             self._set_completion_hint(None)
+        if self.known_workspaces:
+            self._populate_known_workspaces(event.value)
 
     def action_cancel(self) -> None:
         self.dismiss(None)
@@ -583,7 +733,7 @@ class SplitTargetModal(ModalScreen[Optional[str]]):
 
 
 class SessionListItem(ListItem):
-    """Single row representing either an active tmux session or a history session."""
+    """Single row representing a workspace group header, an active tmux session, or a history session."""
 
     def __init__(
         self,
@@ -591,6 +741,10 @@ class SessionListItem(ListItem):
         session: Optional[data.SessionInfo] = None,
         unlinked_window: Optional[tmux_ctrl.TmuxSessionWindow] = None,
         section_header: Optional[str] = None,
+        workspace_group: Optional[data.WorkspaceGroup] = None,
+        collapsed: bool = False,
+        group_sel_state: str = "none",
+        in_workspace_group: bool = False,
         selected: bool = False,
         tree_prefix: str = "",
     ) -> None:
@@ -599,11 +753,17 @@ class SessionListItem(ListItem):
         self.session = session
         self.unlinked_window = unlinked_window
         self.section_header = section_header
+        self.workspace_group = workspace_group
+        self.collapsed = collapsed
+        self.group_sel_state = group_sel_state
+        self.in_workspace_group = in_workspace_group
         self.is_multi_selected = selected
         self.tree_prefix = tree_prefix
         if section_header is not None:
             self.disabled = True
             self.add_class("section-row")
+        if workspace_group is not None:
+            self.add_class("ws-group-row")
         if selected:
             self.add_class("is-selected")
         self._label = Static("", markup=True, classes="row-text")
@@ -613,8 +773,20 @@ class SessionListItem(ListItem):
         self.session = spec.get("session")
         self.unlinked_window = spec.get("unlinked_window")
         self.section_header = spec.get("section_header")
+        self.workspace_group = spec.get("workspace_group")
+        self.collapsed = bool(spec.get("collapsed", False))
+        self.group_sel_state = str(spec.get("group_sel_state", "none"))
+        self.in_workspace_group = bool(spec.get("in_workspace_group", False))
         self.tree_prefix = spec.get("tree_prefix", "")
+        if self.workspace_group is not None:
+            self.add_class("ws-group-row")
+        else:
+            self.remove_class("ws-group-row")
         self.set_multi_selected(bool(spec.get("selected", False)), frame)
+
+    def set_group_sel_state(self, state: str, frame: int) -> None:
+        self.group_sel_state = state
+        self.render_row(frame)
 
     def set_multi_selected(self, selected: bool, frame: int) -> None:
         self.is_multi_selected = selected
@@ -632,24 +804,69 @@ class SessionListItem(ListItem):
 
     def render_row(self, frame: int) -> None:
         if self.section_header is not None:
-            self._label.update(f"[bold #7aa2f7]{escape(self.section_header)}[/]")
+            self._label.update(f"[bold #a1a1aa]{escape(self.section_header)}[/]")
             return
+
+        if self.workspace_group is not None:
+            g = self.workspace_group
+            arrow = "▸" if self.collapsed else "▾"
+            if self.group_sel_state == "all":
+                chk = "[bold #fb7185]\\[✓][/] "
+            elif self.group_sel_state == "partial":
+                chk = "[bold #fbbf24]\\[~][/] "
+            else:
+                chk = ""
+            pin = "[bold #fbbf24]★ [/]" if g.pinned else ""
+            name, parent_short = _split_workspace_label(g.norm_path)
+            if not g.norm_path:
+                name_part = f"[bold #a1a1aa]{escape(name)}[/]"
+            elif not g.exists:
+                name_part = f"[bold #fb7185]{escape(name)}[/] [dim #fb7185]{escape(t('ws_missing_tag'))}[/]"
+            elif g.pinned:
+                name_part = f"[bold #fbbf24]{escape(name)}[/]"
+            else:
+                name_part = f"[bold #7dd3fc]{escape(name)}[/]"
+
+            badges: list[str] = []
+            if g.waiting_count > 0:
+                blink = (frame // 4) % 2 == 0
+                w_style = "bold #fb7185 on #3f1622" if blink else "bold #fbbf24"
+                badges.append(f"[{w_style}]⚠{g.waiting_count}[/]")
+            if g.running_count > 0:
+                spin = SPINNER_RUNNING[frame % len(SPINNER_RUNNING)]
+                badges.append(f"[bold #2dd4bf]{spin}{g.running_count}[/]")
+            idle_active = max(0, g.active_count - g.waiting_count - g.running_count)
+            if idle_active > 0:
+                badges.append(f"[#4ade80]●{idle_active}[/]")
+            badges.append(f"[dim]({g.total_count})[/]")
+            badge_str = " ".join(badges)
+            parent_bit = f"  [dim #71717a]{escape(parent_short)}[/]" if parent_short else ""
+            self._label.update(f"{chk}[bold #71717a]{arrow}[/] {pin}{name_part}  {badge_str}{parent_bit}")
+            return
+
+        indent = "  " if self.in_workspace_group else ""
 
         if self.unlinked_window is not None:
             w = self.unlinked_window
-            ws = data.shorten_path(w.cwd, 34)
             title = escape(w.title or w.window_name)
             if w.waiting_for_user:
                 blink = (frame // 4) % 2 == 0
-                icon = "[bold #f7768e on #3b1d2a]⚠[/]" if blink else "[bold #e0af68]⚠[/]"
-                tag = f"[bold #f7768e]{t('badge_waiting')}[/]"
+                icon = "[bold #fb7185 on #3f1622]⚠[/]" if blink else "[bold #fbbf24]⚠[/]"
+                tag = f"[bold #fb7185]{t('badge_waiting')}[/]"
             else:
-                icon = "[bold #7dcfff]●[/]"
-                tag = f"[dim cyan]{t('badge_new_window')}[/]"
-            self._label.update(
-                f"{icon} [bold]{title}[/] {tag}\n"
-                f"  [dim]{escape(ws)}[/]"
-            )
+                icon = "[bold #38bdf8]●[/]"
+                tag = f"[dim #7dd3fc]{t('badge_new_window')}[/]"
+            if self.in_workspace_group:
+                self._label.update(
+                    f"{indent}{icon} [bold]{title}[/] {tag}\n"
+                    f"{indent}  [dim]{escape(w.window_name)}[/]"
+                )
+            else:
+                ws = data.shorten_path(w.cwd, 34)
+                self._label.update(
+                    f"{icon} [bold]{title}[/] {tag}\n"
+                    f"  [dim]{escape(ws)}[/]"
+                )
             return
 
         assert self.session is not None
@@ -657,38 +874,41 @@ class SessionListItem(ListItem):
         kind = s.state_kind
         if kind == "waiting":
             blink = (frame // 4) % 2 == 0
-            icon = "[bold #f7768e on #3b1d2a]⚠[/]" if blink else "[bold #e0af68]⚠[/]"
-            badge = f"[bold #f7768e]{t('badge_waiting')}[/]"
+            icon = "[bold #fb7185 on #3f1622]⚠[/]" if blink else "[bold #fbbf24]⚠[/]"
+            badge = f"[bold #fb7185]{t('badge_waiting')}[/]"
         elif kind == "running":
-            icon = f"[bold #73daca]{SPINNER_RUNNING[frame % len(SPINNER_RUNNING)]}[/]"
-            badge = f"[#73daca]{t('badge_running')}[/]"
+            icon = f"[bold #2dd4bf]{SPINNER_RUNNING[frame % len(SPINNER_RUNNING)]}[/]"
+            badge = f"[#2dd4bf]{t('badge_running')}[/]"
         elif kind == "background":
-            icon = f"[bold #e0af68]{SPINNER_BG[frame % len(SPINNER_BG)]}[/]"
-            badge = f"[#e0af68]{t('badge_bg')}[/]"
+            icon = f"[bold #fbbf24]{SPINNER_BG[frame % len(SPINNER_BG)]}[/]"
+            badge = f"[#fbbf24]{t('badge_bg')}[/]"
         elif kind == "active_idle":
-            icon = "[bold #9ece6a]●[/]"
-            badge = f"[#9ece6a]{t('badge_active')}[/]"
+            icon = "[bold #4ade80]●[/]"
+            badge = f"[#4ade80]{t('badge_active')}[/]"
         elif kind == "external_idle":
-            icon = "[#bb9af7]◉[/]"
-            badge = f"[#bb9af7]{t('badge_open')}[/]"
+            icon = "[#c084fc]◉[/]"
+            badge = f"[#c084fc]{t('badge_open')}[/]"
         else:
             icon = "[dim]○[/]"
             badge = ""
 
-        chk = "[bold #f7768e]\\[✓][/] " if self.is_multi_selected else ""
-        pin = "[bold #e0af68]★ [/]" if s.pinned else ""
+        chk = "[bold #fb7185]\\[✓][/] " if self.is_multi_selected else ""
+        pin = "[bold #fbbf24]★ [/]" if s.pinned else ""
         title = escape(s.display_title)
-        agent_tag = f" [dim #bb9af7]({escape(s.agent_name)})[/]" if s.agent_name else ""
-        prefix_str = f"[dim #565f89]{escape(self.tree_prefix)}[/]" if self.tree_prefix else ""
+        agent_tag = f" [dim #c084fc]({escape(s.agent_name)})[/]" if s.agent_name else ""
+        prefix_str = f"[dim #71717a]{escape(self.tree_prefix)}[/]" if self.tree_prefix else ""
         sub_indent = " " * len(self.tree_prefix)
         rel = data.format_relative_time(s.last_modified_ts)
-        ws = escape(data.shorten_path(s.workspace_path, 32))
-        split_tag = f"[#7dcfff]{t('badge_split')}[/]" if s.tmux_window_panes > 1 else ""
-        meta_bits = [b for b in [badge, split_tag, rel, t("steps", n=s.step_count), ws] if b]
+        split_tag = f"[#7dd3fc]{t('badge_split')}[/]" if s.tmux_window_panes > 1 else ""
+        if self.in_workspace_group:
+            meta_bits = [b for b in [badge, split_tag, rel, t("steps", n=s.step_count)] if b]
+        else:
+            ws = escape(data.shorten_path(s.workspace_path, 32))
+            meta_bits = [b for b in [badge, split_tag, rel, t("steps", n=s.step_count), ws] if b]
         meta_line = " [dim]·[/] ".join(meta_bits)
         self._label.update(
-            f"{chk}{prefix_str}{icon} {pin}[bold]{title}[/]{agent_tag}\n"
-            f"{sub_indent}  [dim]{meta_line}[/]"
+            f"{indent}{chk}{prefix_str}{icon} {pin}[bold]{title}[/]{agent_tag}\n"
+            f"{indent}{sub_indent}  [dim]{meta_line}[/]"
         )
 
 
@@ -696,153 +916,264 @@ class AgySessionManagerApp(App):
     """Interactive AGY Session Manager TUI."""
 
     CSS = """
+    * {
+        scrollbar-background: ansi_default;
+        scrollbar-background-hover: ansi_default;
+        scrollbar-background-active: ansi_default;
+        scrollbar-color: #3f3f46;
+        scrollbar-color-hover: #52525b;
+        scrollbar-color-active: #71717a;
+        scrollbar-size-vertical: 1;
+    }
     Screen {
-        background: #1a1b26;
-        color: #c0caf5;
+        background: ansi_default;
+        color: #e4e4e7;
     }
     #top-bar {
-        height: 3;
-        background: #16161e;
-        border-bottom: solid #292e42;
+        height: 2;
+        background: ansi_default;
+        border-bottom: solid #3f3f46;
         padding: 0 1;
         align: left middle;
     }
     #brand {
         width: auto;
-        color: #7aa2f7;
+        color: #f4f4f5;
         text-style: bold;
         padding-right: 2;
     }
     #scope-badge {
         width: auto;
-        color: #9ece6a;
+        color: #4ade80;
         padding-right: 2;
     }
     #hint-badge {
         width: 1fr;
         text-align: right;
-        color: #565f89;
+        color: #71717a;
     }
     #search-bar {
         height: 3;
-        background: #1f2335;
-        border-bottom: solid #292e42;
+        background: ansi_default;
+        border-bottom: solid #3f3f46;
         padding: 0 1;
         display: none;
+    }
+    #search-bar:focus-within {
+        border-bottom: solid #38bdf8;
     }
     #search-bar.visible {
         display: block;
     }
     #search-input {
         border: none;
-        background: #1f2335;
+        background: ansi_default;
+        background-tint: transparent;
+        color: #f4f4f5;
+    }
+    #search-input:focus {
+        background: ansi_default;
+        background-tint: transparent;
     }
     #main-body {
         height: 1fr;
+        background: ansi_default;
     }
     #left-pane {
         width: 46%;
-        border-right: solid #292e42;
+        border-right: solid #3f3f46;
         height: 1fr;
+        background: ansi_default;
     }
     #session-list {
-        background: #1a1b26;
+        background: ansi_default;
+        background-tint: transparent;
         height: 1fr;
+    }
+    #session-list:focus {
+        background: ansi_default;
+        background-tint: transparent;
     }
     #session-list > ListItem {
         padding: 0 1;
         height: auto;
-        border-left: thick #1a1b26;
+        background: ansi_default;
+        border-left: blank;
+    }
+    #session-list > ListItem.-hovered {
+        background: #1c1c20;
     }
     #session-list > ListItem.-highlight {
-        background: #2e4070;
-        border-left: thick #7dcfff;
+        background: #1f1f23;
+        border-left: thick #52525b;
+    }
+    #session-list:focus > ListItem.-highlight {
+        background: #27272a;
+        border-left: thick #38bdf8;
     }
     #session-list > ListItem.is-selected {
-        background: #2b2135;
-        border-left: thick #f7768e;
+        background: #2a181e;
+        border-left: thick #fb7185;
     }
-    #session-list > ListItem.is-selected.-highlight {
-        background: #3b528c;
-        border-left: thick #7dcfff;
+    #session-list > ListItem.is-selected.-highlight,
+    #session-list:focus > ListItem.is-selected.-highlight {
+        background: #362028;
+        border-left: thick #38bdf8;
     }
     #session-list > ListItem.section-row {
-        background: #16161e;
+        background: ansi_default;
         border-left: none;
         padding: 0 1;
         height: 1;
+    }
+    #session-list > ListItem.ws-group-row {
+        background: ansi_default;
+        border-left: blank;
+        padding: 0 1;
+        height: 1;
+    }
+    #session-list > ListItem.ws-group-row.-highlight {
+        background: #1f1f23;
+        border-left: thick #52525b;
+    }
+    #session-list:focus > ListItem.ws-group-row.-highlight {
+        background: #27272a;
+        border-left: thick #38bdf8;
     }
     #right-pane {
         width: 54%;
         height: 1fr;
         padding: 1 2;
-        background: #16161e;
+        background: ansi_default;
     }
     #preview-header {
         height: auto;
-        border-bottom: solid #292e42;
+        border-bottom: solid #3f3f46;
         padding-bottom: 1;
         margin-bottom: 1;
     }
     #preview-scroll {
         height: 1fr;
+        background: ansi_default;
     }
     #preview-body {
         height: auto;
     }
     ModalScreen {
         align: center middle;
-        background: rgba(15, 16, 24, 0.75);
+        background: rgba(9, 9, 11, 0.72);
     }
     #modal-box {
         width: 68;
         height: auto;
-        background: #1f2335;
-        border: solid #7aa2f7;
+        background: #18181b;
+        border: round #52525b;
         padding: 1 2;
+    }
+    #new-modal-box {
+        width: 78;
+        height: auto;
+        max-height: 90%;
+        background: #18181b;
+        border: round #52525b;
+        padding: 1 2;
+    }
+    #known-ws-list {
+        height: 6;
+        background: #111113;
+        background-tint: transparent;
+        border: solid #3f3f46;
+        margin-top: 0;
+    }
+    #known-ws-list:focus {
+        border: solid #38bdf8;
+        background-tint: transparent;
+    }
+    #known-ws-list > ListItem {
+        padding: 0 1;
+        height: 1;
+        background: transparent;
+    }
+    #known-ws-list > ListItem.-highlight,
+    #known-ws-list:focus > ListItem.-highlight {
+        background: #27272a;
     }
     #handover-modal-box {
         width: 86;
         height: auto;
         max-height: 90%;
-        background: #1f2335;
-        border: solid #7aa2f7;
+        background: #18181b;
+        border: round #52525b;
         padding: 1 2;
     }
     #handover-targets {
         height: 7;
-        background: #16161e;
-        border: solid #292e42;
+        background: #111113;
+        background-tint: transparent;
+        border: solid #3f3f46;
         margin-top: 1;
     }
-    #handover-targets > ListItem.-highlight {
-        background: #2e4070;
+    #handover-targets:focus {
+        border: solid #38bdf8;
+        background-tint: transparent;
+    }
+    #handover-targets > ListItem {
+        background: transparent;
+    }
+    #handover-targets > ListItem.-highlight,
+    #handover-targets:focus > ListItem.-highlight {
+        background: #27272a;
     }
     #handover-text {
         height: 11;
         margin-top: 1;
-        border: solid #292e42;
+        background: #111113;
+        border: solid #3f3f46;
+        color: #e4e4e7;
+    }
+    #handover-text:focus {
+        border: solid #38bdf8;
     }
     #split-modal-box {
         width: 78;
         height: auto;
         max-height: 85%;
-        background: #1f2335;
-        border: solid #7aa2f7;
+        background: #18181b;
+        border: round #52525b;
         padding: 1 2;
     }
     #split-targets {
         height: 10;
-        background: #16161e;
-        border: solid #292e42;
+        background: #111113;
+        background-tint: transparent;
+        border: solid #3f3f46;
         margin-top: 1;
     }
-    #split-targets > ListItem.-highlight {
-        background: #2e4070;
+    #split-targets:focus {
+        border: solid #38bdf8;
+        background-tint: transparent;
+    }
+    #split-targets > ListItem {
+        background: transparent;
+    }
+    #split-targets > ListItem.-highlight,
+    #split-targets:focus > ListItem.-highlight {
+        background: #27272a;
+    }
+    ModalScreen Input {
+        background: #111113;
+        background-tint: transparent;
+        border: solid #3f3f46;
+        color: #f4f4f5;
+    }
+    ModalScreen Input:focus {
+        background: #111113;
+        background-tint: transparent;
+        border: solid #38bdf8;
     }
     .modal-title {
         text-style: bold;
-        color: #7aa2f7;
+        color: #f4f4f5;
         margin-bottom: 1;
     }
     #cwd-completions {
@@ -850,9 +1181,9 @@ class AgySessionManagerApp(App):
         max-height: 4;
         padding: 0 1;
         margin-top: 0;
-        background: #16161e;
-        border: solid #292e42;
-        color: #a9b1d6;
+        background: #111113;
+        border: solid #3f3f46;
+        color: #a1a1aa;
         display: none;
     }
     #cwd-completions.visible {
@@ -860,50 +1191,66 @@ class AgySessionManagerApp(App):
     }
     #quick-chat-bar {
         height: 3;
-        background: #1f2335;
-        border-top: solid #292e42;
+        background: ansi_default;
+        border: round #3f3f46;
+        border-title-align: left;
+        border-title-color: #a1a1aa;
+        border-title-background: ansi_default;
         padding: 0 1;
-        align: left middle;
+        margin: 0 1;
     }
     #quick-chat-bar:focus-within {
-        border-top: solid #7aa2f7;
-        background: #24283b;
-    }
-    #quick-chat-cwd {
-        width: auto;
-        height: 1;
-        padding-right: 1;
-        color: #7dcfff;
+        background: ansi_default;
+        border: round #38bdf8;
+        border-title-color: #38bdf8;
+        border-title-style: bold;
     }
     #quick-chat-input {
         width: 1fr;
-        background: transparent;
+        background: ansi_default;
+        background-tint: transparent;
+        color: #f4f4f5;
+    }
+    #quick-chat-input:focus {
+        background: ansi_default;
+        background-tint: transparent;
+    }
+    #quick-chat-input > .input--placeholder {
+        color: #71717a;
+        text-style: none;
+    }
+    #quick-chat-input > .input--cursor {
+        background: #e4e4e7;
+        color: #09090b;
+    }
+    #quick-chat-input > .input--selection {
+        background: #27272a;
+        color: #f4f4f5;
     }
     #confirm-bar {
         height: auto;
         min-height: 1;
         padding: 0 2;
-        background: #24283b;
-        border-top: solid #e0af68;
-        color: #c0caf5;
+        background: #272219;
+        border-top: solid #fbbf24;
+        color: #e4e4e7;
         display: none;
     }
     #confirm-bar.visible {
         display: block;
     }
     #confirm-bar.danger {
-        background: #2d1b26;
-        border-top: solid #f7768e;
+        background: #2a181d;
+        border-top: solid #fb7185;
     }
     #hotkey-bar {
         height: auto;
-        background: #16161e;
-        border-top: solid #292e42;
+        background: ansi_default;
         padding: 0 1;
-        color: #a9b1d6;
+        color: #a1a1aa;
     }
     .modal-label {
-        color: #a9b1d6;
+        color: #a1a1aa;
         margin-top: 1;
     }
     .modal-buttons {
@@ -913,6 +1260,24 @@ class AgySessionManagerApp(App):
     }
     .modal-buttons Button {
         margin-left: 1;
+        background: #27272a;
+        color: #e4e4e7;
+        border: round #52525b;
+    }
+    .modal-buttons Button:hover,
+    .modal-buttons Button:focus {
+        background: #3f3f46;
+        border: round #a1a1aa;
+    }
+    .modal-buttons Button.-primary {
+        background: #164e63;
+        color: #f0f9ff;
+        border: round #38bdf8;
+    }
+    .modal-buttons Button.-primary:hover,
+    .modal-buttons Button.-primary:focus {
+        background: #0e7490;
+        border: round #7dd3fc;
     }
     """
 
@@ -926,14 +1291,18 @@ class AgySessionManagerApp(App):
         Binding("c", "handover_context", "Handover", show=True),
         Binding("w", "jump_waiting", "Waiting", show=True),
         Binding("v", "split_view", "Split", show=True),
+        Binding("g", "toggle_group_workspace", "Dir", show=True),
         Binding("t", "toggle_tree", "Tree", show=True),
         Binding("i", "focus_quick_chat", "Chat", show=True),
         Binding("n", "new_session", "New", show=True),
+        Binding("N", "quick_new_session", "Quick New", show=False),
         Binding("k", "kill_active", "Stop Bg", show=True),
         Binding("r", "rename_selected", "Rename", show=True),
         Binding("p", "pin_selected", "Pin", show=True),
         Binding("slash", "focus_search", "Search", show=True),
         Binding("tab", "toggle_scope", "Scope", show=True, priority=True),
+        Binding("left", "collapse_group", "Collapse", show=False),
+        Binding("right", "expand_group", "Expand", show=False),
         Binding("l", "toggle_lang", "Lang", show=True),
         Binding("q", "quit_prompt", "Quit", show=True),
         Binding("escape", "clear_search", "Clear", show=False),
@@ -942,7 +1311,10 @@ class AgySessionManagerApp(App):
     def __init__(self) -> None:
         super().__init__()
         self.frame: int = 0
-        self.all_workspaces: bool = True
+        self.scope_workspace: Optional[str] = None
+        self.group_by_workspace: bool = data.get_group_by_workspace()
+        self.collapsed_workspaces: set[str] = data.get_collapsed_workspaces()
+        self.pinned_workspaces: set[str] = data.get_pinned_workspaces()
         self.tree_view: bool = False
         self.search_query: str = ""
         self.launch_cwd: str = tmux_ctrl.get_launch_cwd()
@@ -950,6 +1322,7 @@ class AgySessionManagerApp(App):
         self._preview_key: str = ""
         self._active_windows: list[tmux_ctrl.TmuxSessionWindow] = []
         self._sessions: list[data.SessionInfo] = []
+        self._workspace_groups: list[data.WorkspaceGroup] = []
         self.selected_ids: set[str] = set()
         self._pending_mode: Optional[str] = None  # "delete" | "kill" | "quit" | None
         self._pending_delete_targets: list[data.SessionInfo] = []
@@ -960,9 +1333,13 @@ class AgySessionManagerApp(App):
         self._rebuilding_list: bool = False
         self._last_jumped_waiting_wid: Optional[str] = None
 
+    @property
+    def all_workspaces(self) -> bool:
+        return self.scope_workspace is None
+
     def compose(self) -> ComposeResult:
         with Horizontal(id="top-bar"):
-            yield Static("◈ AGY Session Manager", id="brand")
+            yield Static("[#38bdf8]◈[/] [bold #f4f4f5]AGY Session Manager[/]", id="brand", markup=True)
             yield Static("", id="scope-badge")
             yield Static(t("top_hint"), id="hint-badge")
         with Container(id="search-bar"):
@@ -974,8 +1351,7 @@ class AgySessionManagerApp(App):
                 yield Static("", id="preview-header", markup=True)
                 with VerticalScroll(id="preview-scroll"):
                     yield Static("", id="preview-body")
-        with Horizontal(id="quick-chat-bar"):
-            yield Static("", id="quick-chat-cwd", markup=True)
+        with Container(id="quick-chat-bar"):
             yield QuickChatInput(
                 placeholder=t("quick_chat_placeholder"),
                 id="quick-chat-input",
@@ -986,6 +1362,7 @@ class AgySessionManagerApp(App):
         yield Static(t("hotkey_bar"), id="hotkey-bar", markup=True)
 
     def on_mount(self) -> None:
+        self.ansi_color = True
         self.query_one("#search-input", Input).can_focus = False
         self._update_quick_chat_bar()
         self._refresh_data(force=True)
@@ -998,9 +1375,13 @@ class AgySessionManagerApp(App):
         lv = self.query_one("#session-list", ListView)
         for item in lv.children:
             if isinstance(item, SessionListItem) and item.section_header is None:
-                if (item.unlinked_window is not None and item.unlinked_window.waiting_for_user) or (
-                    item.session is not None
-                    and item.session.state_kind in ("waiting", "running", "background")
+                if (
+                    (item.workspace_group is not None and (item.workspace_group.waiting_count > 0 or item.workspace_group.running_count > 0))
+                    or (item.unlinked_window is not None and item.unlinked_window.waiting_for_user)
+                    or (
+                        item.session is not None
+                        and item.session.state_kind in ("waiting", "running", "background")
+                    )
                 ):
                     item.render_row(self.frame)
 
@@ -1010,7 +1391,7 @@ class AgySessionManagerApp(App):
             return
         self._poll_busy = True
         gen = self._gen
-        all_ws = self.all_workspaces
+        scope_ws = self.scope_workspace
         query = self.search_query
 
         def _worker() -> None:
@@ -1018,7 +1399,7 @@ class AgySessionManagerApp(App):
             state = None
             try:
                 launch_cwd = tmux_ctrl.get_launch_cwd()
-                state = self._collect_state(all_ws, launch_cwd, query)
+                state = self._collect_state(scope_ws, query)
             except Exception:
                 state = None
             try:
@@ -1067,13 +1448,13 @@ class AgySessionManagerApp(App):
                 tmux_ctrl.link_window(w, pick[0])
 
     def _collect_state(
-        self, all_workspaces: bool, launch_cwd: str, query: str
+        self, scope_workspace: Optional[str], query: str
     ) -> tuple[list[tmux_ctrl.TmuxSessionWindow], list[data.SessionInfo]]:
         """Gather tmux + AGY state. Touches no widgets, so it is safe off the UI thread."""
         windows = tmux_ctrl.list_session_windows()
         sessions = data.fetch_sessions(
             limit=200,
-            workspace_filter=None if all_workspaces else launch_cwd,
+            workspace_filter=scope_workspace,
             search_query=query,
         )
         self._autolink_windows(windows, sessions)
@@ -1081,10 +1462,31 @@ class AgySessionManagerApp(App):
             w.waiting_for_user = tmux_ctrl.detect_waiting_prompt(w.pane_id or w.window_id)
         return windows, sessions
 
+    def _target_workspace_cwd(self, allow_missing: bool = False) -> str:
+        """Resolve contextual target workspace from highlighted group/session, scope, or launch_cwd."""
+        it = self._current_item()
+        cand = ""
+        if it is not None:
+            if it.workspace_group is not None:
+                cand = it.workspace_group.norm_path
+            elif it.unlinked_window is not None:
+                cand = it.unlinked_window.cwd
+            elif it.session is not None:
+                cand = it.session.workspace_path
+        if cand:
+            norm = data.normalize_workspace_path(cand)
+            if norm and (allow_missing or Path(norm).is_dir()):
+                return norm
+        if self.scope_workspace:
+            norm = data.normalize_workspace_path(self.scope_workspace)
+            if norm and (allow_missing or Path(norm).is_dir()):
+                return norm
+        return self.launch_cwd
+
     def _update_quick_chat_bar(self) -> None:
-        cwd_el = self.query_one("#quick-chat-cwd", Static)
-        short = escape(data.shorten_path(self.launch_cwd, 28))
-        cwd_el.update(f"[bold #7aa2f7]✦[/] [#7dcfff]{short}[/] [bold #7aa2f7]›[/]")
+        bar = self.query_one("#quick-chat-bar", Container)
+        target_cwd = self._target_workspace_cwd(allow_missing=False)
+        bar.border_title = escape(data.shorten_path(target_cwd, 60))
 
     def _update_top_bar(self) -> None:
         scope_el = self.query_one("#scope-badge", Static)
@@ -1095,39 +1497,62 @@ class AgySessionManagerApp(App):
         unlinked_wait = sum(1 for w in self._active_windows if not w.conv_id and w.waiting_for_user)
         sess_wait = sum(1 for s in self._sessions if s.state_kind == "waiting")
         wait_cnt = unlinked_wait + sess_wait
-        wait_part = f"  [bold #f7768e]{t('waiting_badge', n=wait_cnt)}[/]" if wait_cnt > 0 else ""
-        tree_part = f"  [bold #bb9af7]{t('tree_badge')}[/]" if self.tree_view else ""
+        wait_part = f"  [bold #fb7185]{t('waiting_badge', n=wait_cnt)}[/]" if wait_cnt > 0 else ""
+        group_part = f"  [bold #7dd3fc]{t('group_badge')}[/]" if self.group_by_workspace else ""
+        tree_part = f"  [bold #c084fc]{t('tree_badge')}[/]" if self.tree_view else ""
         if hidden_cnt > 0:
-            sel_part = f"  [bold #f7768e]{t('selected_badge_hidden', n=sel_cnt, h=hidden_cnt)}[/]"
+            sel_part = f"  [bold #fb7185]{t('selected_badge_hidden', n=sel_cnt, h=hidden_cnt)}[/]"
         elif sel_cnt > 0:
-            sel_part = f"  [bold #f7768e]{t('selected_badge', n=sel_cnt)}[/]"
+            sel_part = f"  [bold #fb7185]{t('selected_badge', n=sel_cnt)}[/]"
         else:
             sel_part = ""
         active_part = f"[dim]{t('active_count', n=active_cnt)}[/]"
-        if self.all_workspaces:
+        if self.scope_workspace is None:
             scope_el.update(
-                f"[bold #9ece6a]{t('scope_all')}[/]  {active_part}{tree_part}{wait_part}{sel_part}"
+                f"[bold #4ade80]{t('scope_all')}[/]  {active_part}{group_part}{tree_part}{wait_part}{sel_part}"
             )
         else:
-            short = data.shorten_path(self.launch_cwd, 28)
+            short = data.shorten_path(self.scope_workspace, 28)
             scope_el.update(
-                f"[bold #7dcfff]{escape(t('scope_ws', path=short))}[/]  {active_part}{tree_part}{wait_part}{sel_part}"
+                f"[bold #7dd3fc]{escape(t('scope_ws', path=short))}[/]  {active_part}{group_part}{tree_part}{wait_part}{sel_part}"
             )
 
-    def _refresh_data(self, force: bool = False) -> None:
+    def _refresh_data(self, force: bool = False, select_key: Optional[str] = None) -> None:
         """Synchronous refresh, used right after a user action so the list reflects it at once."""
         self._gen += 1
-        windows, sessions = self._collect_state(self.all_workspaces, self.launch_cwd, self.search_query)
-        self._apply_state(windows, sessions, force=force)
+        self.pinned_workspaces = data.get_pinned_workspaces()
+        windows, sessions = self._collect_state(self.scope_workspace, self.search_query)
+        self._apply_state(windows, sessions, force=force, select_key=select_key)
+
+    def _group_selection_state(self, group: data.WorkspaceGroup) -> str:
+        if not group.sessions:
+            return "none"
+        cids = [s.conversation_id for s in group.sessions]
+        sel_n = sum(1 for cid in cids if cid in self.selected_ids)
+        if sel_n == 0:
+            return "none"
+        if sel_n == len(cids):
+            return "all"
+        return "partial"
+
+    def _refresh_group_selection_markers(self) -> None:
+        lv = self.query_one("#session-list", ListView)
+        for child in lv.children:
+            if isinstance(child, SessionListItem) and child.workspace_group is not None:
+                child.set_group_sel_state(self._group_selection_state(child.workspace_group), self.frame)
 
     def _apply_state(
         self,
         windows: list[tmux_ctrl.TmuxSessionWindow],
         sessions: list[data.SessionInfo],
         force: bool = False,
+        select_key: Optional[str] = None,
     ) -> None:
         win_by_cid = {w.conv_id: w for w in windows if w.conv_id}
         unlinked = [w for w in windows if not w.conv_id]
+        if self.scope_workspace:
+            norm_scope = data.normalize_workspace_path(self.scope_workspace)
+            unlinked = [w for w in unlinked if data.normalize_workspace_path(w.cwd) == norm_scope]
 
         for s in sessions:
             w = win_by_cid.get(s.conversation_id)
@@ -1179,7 +1604,10 @@ class AgySessionManagerApp(App):
                     (s.conversation_id, s.display_title, s.step_count, s.pinned, s.is_externally_locked, s.state_kind)
                     for s in history_sessions
                 ],
-                self.all_workspaces,
+                self.scope_workspace,
+                self.group_by_workspace,
+                tuple(sorted(self.collapsed_workspaces)),
+                tuple(sorted(self.pinned_workspaces)),
                 self.tree_view,
                 i18n.get_lang(),
                 self.search_query,
@@ -1191,22 +1619,55 @@ class AgySessionManagerApp(App):
         self._last_signature = sig
 
         lv = self.query_one("#session-list", ListView)
-        selected_key = self._current_key()
+        selected_key = select_key or self._current_key()
 
         specs: list[dict] = []
 
-        def _sess_spec(sess: data.SessionInfo, prefix: str = "") -> dict:
+        def _sess_spec(sess: data.SessionInfo, prefix: str = "", in_ws: bool = False) -> dict:
             return {
                 "key_id": f"conv:{sess.conversation_id}",
                 "session": sess,
                 "selected": sess.conversation_id in self.selected_ids,
                 "tree_prefix": prefix,
+                "in_workspace_group": in_ws,
             }
 
-        def _win_spec(w: tmux_ctrl.TmuxSessionWindow) -> dict:
-            return {"key_id": f"win:{w.pane_id or w.window_id}", "unlinked_window": w}
+        def _win_spec(w: tmux_ctrl.TmuxSessionWindow, in_ws: bool = False) -> dict:
+            return {
+                "key_id": f"win:{w.pane_id or w.window_id}",
+                "unlinked_window": w,
+                "in_workspace_group": in_ws,
+            }
 
-        if self.tree_view:
+        if self.group_by_workspace:
+            groups = data.group_sessions_by_workspace(
+                sessions=active_sessions + history_sessions,
+                unlinked_windows=unlinked,
+                pinned_workspaces=self.pinned_workspaces,
+                launch_cwd=self.launch_cwd,
+                include_empty_pinned=(self.scope_workspace is None and not self.search_query.strip()),
+            )
+            self._workspace_groups = groups
+            auto_expand = bool(self.search_query.strip()) or (self.scope_workspace is not None)
+            for g in groups:
+                is_collapsed = (g.norm_path in self.collapsed_workspaces) and not auto_expand
+                specs.append(
+                    {
+                        "key_id": f"ws:{g.norm_path}",
+                        "workspace_group": g,
+                        "collapsed": is_collapsed,
+                        "group_sel_state": self._group_selection_state(g),
+                    }
+                )
+                if not is_collapsed:
+                    specs.extend(_win_spec(w, in_ws=True) for w in g.unlinked_windows)
+                    if self.tree_view:
+                        tree_rows = data.build_session_tree(g.sessions)
+                        specs.extend(_sess_spec(sess, prefix, in_ws=True) for sess, prefix in tree_rows)
+                    else:
+                        specs.extend(_sess_spec(sess, in_ws=True) for sess in g.sessions)
+        elif self.tree_view:
+            self._workspace_groups = []
             if unlinked:
                 specs.append({"key_id": "__hdr_unlinked", "section_header": t("sec_live_windows", n=len(unlinked))})
                 specs.extend(_win_spec(w) for w in unlinked)
@@ -1216,6 +1677,7 @@ class AgySessionManagerApp(App):
                 specs.append({"key_id": "__hdr_tree", "section_header": t("sec_tree", n=len(tree_rows))})
                 specs.extend(_sess_spec(sess, prefix) for sess, prefix in tree_rows)
         else:
+            self._workspace_groups = []
             total_active = len(unlinked) + len(active_sessions)
             if total_active > 0:
                 specs.append({"key_id": "__hdr_active", "section_header": t("sec_active", n=total_active)})
@@ -1236,9 +1698,12 @@ class AgySessionManagerApp(App):
             and all(isinstance(c, SessionListItem) for c in existing)
             and [c.key_id for c in existing] == [sp["key_id"] for sp in specs]
         ):
-            for child, spec in zip(existing, specs):
+            for idx, (child, spec) in enumerate(zip(existing, specs)):
                 child.apply_spec(spec, self.frame)
+                if select_key and child.key_id == select_key and not child.disabled:
+                    lv.index = idx
             self._render_preview(self._current_item())
+            self._update_quick_chat_bar()
             return
 
         self._rebuilding_list = True
@@ -1248,11 +1713,16 @@ class AgySessionManagerApp(App):
             for it in items:
                 lv.append(it)
 
-            # Restore selection
+            # Restore selection: keep exact key (including workspace headers), else prefer first session
             target_idx: Optional[int] = None
             if selected_key:
                 for idx, it in enumerate(items):
                     if it.key_id == selected_key and not it.disabled:
+                        target_idx = idx
+                        break
+            if target_idx is None:
+                for idx, it in enumerate(items):
+                    if not it.disabled and (it.session is not None or it.unlinked_window is not None):
                         target_idx = idx
                         break
             if target_idx is None:
@@ -1268,6 +1738,7 @@ class AgySessionManagerApp(App):
                 self._render_preview(None)
         finally:
             self._rebuilding_list = False
+        self._update_quick_chat_bar()
 
     def _current_item(self) -> Optional[SessionListItem]:
         lv = self.query_one("#session-list", ListView)
@@ -1286,6 +1757,7 @@ class AgySessionManagerApp(App):
             self._clear_confirm()
         if isinstance(event.item, SessionListItem) and not event.item.disabled:
             self._render_preview(event.item)
+            self._update_quick_chat_bar()
 
     @on(ListView.Selected, "#session-list")
     def _on_selected(self, event: ListView.Selected) -> None:
@@ -1300,10 +1772,64 @@ class AgySessionManagerApp(App):
             body.update("")
             return
 
+        if item.workspace_group is not None:
+            g = item.workspace_group
+            name, _ = _split_workspace_label(g.norm_path)
+            status_bits: list[str] = []
+            if g.pinned:
+                status_bits.append(t("preview_ws_pinned"))
+            if g.norm_path and not g.exists:
+                status_bits.append(t("preview_ws_missing"))
+            status_line = ("  ".join(status_bits) + "\n") if status_bits else ""
+            path_disp = g.norm_path or t("ws_no_workspace")
+            summary_line = t(
+                "preview_ws_summary",
+                active=g.active_count,
+                waiting=g.waiting_count,
+                total=g.total_count,
+            )
+            hdr.update(
+                f"[bold #7dd3fc]📁 {escape(name)}[/]\n"
+                f"{status_line}"
+                f"[dim]{t('lbl_dir')}[/] {escape(path_disp)}\n"
+                f"[dim]{summary_line}[/]"
+            )
+            out = Text()
+            out.append(t("preview_ws_actions_title") + "\n", style="bold #38bdf8")
+            out.append(t("preview_ws_actions_body") + "\n\n", style="#a1a1aa")
+            out.append(t("preview_ws_recent_title") + "\n", style="bold #38bdf8")
+            if not g.sessions and not g.unlinked_windows:
+                out.append(t("preview_ws_no_sessions") + "\n", style="dim")
+            else:
+                for w in g.unlinked_windows[:4]:
+                    w_icon = "⚠ " if getattr(w, "waiting_for_user", False) else "● "
+                    out.append(w_icon, style="bold #fb7185" if getattr(w, "waiting_for_user", False) else "bold #38bdf8")
+                    out.append(f"{getattr(w, 'title', '') or getattr(w, 'window_name', '')}\n", style="#e4e4e7")
+                for s in g.sessions[:12]:
+                    kind = s.state_kind
+                    if kind == "waiting":
+                        ic, st = "⚠ ", "bold #fb7185"
+                    elif kind in ("running", "background"):
+                        ic, st = "● ", "bold #2dd4bf"
+                    elif kind == "active_idle":
+                        ic, st = "● ", "bold #4ade80"
+                    elif kind == "external_idle":
+                        ic, st = "◉ ", "#c084fc"
+                    else:
+                        ic, st = "○ ", "dim"
+                    rel = data.format_relative_time(s.last_modified_ts)
+                    out.append(ic, style=st)
+                    out.append(s.display_title, style="#e4e4e7")
+                    if rel:
+                        out.append(f"  · {rel}", style="dim")
+                    out.append("\n")
+            body.update(out)
+            return
+
         if item.unlinked_window is not None:
             w = item.unlinked_window
             hdr.update(
-                f"[bold #7dcfff]{escape(w.title or w.window_name)}[/]\n"
+                f"[bold #7dd3fc]{escape(w.title or w.window_name)}[/]\n"
                 f"[dim]{t('lbl_window')}[/] {escape(w.window_name)}  "
                 f"[dim]{t('lbl_dir')}[/] {escape(w.cwd)}\n"
                 f"{t('preview_live_hint')}"
@@ -1328,14 +1854,14 @@ class AgySessionManagerApp(App):
         parent_line = ""
         if s.parent_conversation_id:
             agent_bit = (
-                f"  [dim]{t('lbl_agent')}[/] [#bb9af7]{escape(s.agent_name)}[/]"
+                f"  [dim]{t('lbl_agent')}[/] [#c084fc]{escape(s.agent_name)}[/]"
                 if s.agent_name
                 else ""
             )
             parent_line = f"\n[dim]{t('lbl_parent')}[/] {escape(s.parent_conversation_id[:8])}{agent_bit}"
 
         hdr.update(
-            f"[bold #c0caf5]{escape(s.display_title)}[/]\n"
+            f"[bold #f4f4f5]{escape(s.display_title)}[/]\n"
             f"{status_label}  [dim]·  {t('steps', n=s.step_count)}  ·  {rel}[/]\n"
             f"[dim]{t('lbl_dir')}[/] {escape(s.workspace_path or '(none)')}\n"
             f"[dim]{t('lbl_id')}[/]  {escape(s.conversation_id)}{parent_line}"
@@ -1344,7 +1870,7 @@ class AgySessionManagerApp(App):
         if s.state_kind == "waiting" and s.tmux_window_id:
             pane_text = tmux_ctrl.capture_pane(s.tmux_pane_id or s.tmux_window_id, lines=40)
             if pane_text:
-                body.update(Text(pane_text, style="#f7768e"))
+                body.update(Text(pane_text, style="#fb7185"))
                 return
 
         msgs = data.load_transcript_preview(s.conversation_id, max_messages=8)
@@ -1352,11 +1878,11 @@ class AgySessionManagerApp(App):
             out = Text()
             for role, text in msgs:
                 if role == "USER":
-                    out.append(f"{t('lbl_you')}\n", style="bold #7aa2f7")
-                    out.append(text + "\n\n", style="#c0caf5")
+                    out.append(f"{t('lbl_you')}\n", style="bold #38bdf8")
+                    out.append(text + "\n\n", style="#e4e4e7")
                 else:
-                    out.append("AGY\n", style="bold #9ece6a")
-                    out.append(text + "\n\n", style="#a9b1d6")
+                    out.append("AGY\n", style="bold #4ade80")
+                    out.append(text + "\n\n", style="#a1a1aa")
             body.update(out)
         elif s.tmux_window_id:
             pane_text = tmux_ctrl.capture_pane(s.tmux_pane_id or s.tmux_window_id, lines=40)
@@ -1365,11 +1891,73 @@ class AgySessionManagerApp(App):
             fallback = s.preview.strip() if s.preview else t("preview_no_preview")
             body.update(Text(fallback, style="dim"))
 
-    def action_open_selected(self) -> None:
+    def _toggle_group_collapsed(self, norm_path: str, collapse: Optional[bool] = None) -> None:
+        if collapse is None:
+            if norm_path in self.collapsed_workspaces:
+                self.collapsed_workspaces.remove(norm_path)
+            else:
+                self.collapsed_workspaces.add(norm_path)
+        elif collapse:
+            self.collapsed_workspaces.add(norm_path)
+        else:
+            self.collapsed_workspaces.discard(norm_path)
+        data.set_collapsed_workspaces(self.collapsed_workspaces)
+        self._refresh_data(force=True)
+
+    def action_collapse_group(self) -> None:
+        lv = self.query_one("#session-list", ListView)
+        if not lv.has_focus or not self.group_by_workspace:
+            return
         if self._pending_mode is not None:
             self._clear_confirm()
         it = self._current_item()
         if it is None:
+            return
+        if it.workspace_group is not None:
+            if not it.collapsed:
+                self._toggle_group_collapsed(it.workspace_group.norm_path, collapse=True)
+            return
+        # On a session/window inside a group: jump up to its parent workspace group header
+        cur_idx = lv.index
+        if cur_idx is None:
+            return
+        children = list(lv.children)
+        for idx in range(cur_idx - 1, -1, -1):
+            c = children[idx]
+            if isinstance(c, SessionListItem) and c.workspace_group is not None:
+                lv.index = idx
+                return
+
+    def action_expand_group(self) -> None:
+        lv = self.query_one("#session-list", ListView)
+        if not lv.has_focus or not self.group_by_workspace:
+            return
+        if self._pending_mode is not None:
+            self._clear_confirm()
+        it = self._current_item()
+        if it is None or it.workspace_group is None:
+            return
+        if it.collapsed:
+            self._toggle_group_collapsed(it.workspace_group.norm_path, collapse=False)
+            return
+        # Already expanded: step into its first child if any
+        cur_idx = lv.index
+        if cur_idx is None:
+            return
+        children = list(lv.children)
+        if cur_idx + 1 < len(children):
+            nxt = children[cur_idx + 1]
+            if isinstance(nxt, SessionListItem) and not nxt.disabled and nxt.workspace_group is None:
+                lv.index = cur_idx + 1
+
+    def action_open_selected(self) -> None:
+        if self._pending_mode is not None:
+            return
+        it = self._current_item()
+        if it is None:
+            return
+        if it.workspace_group is not None:
+            self._toggle_group_collapsed(it.workspace_group.norm_path)
             return
         if it.unlinked_window is not None:
             tmux_ctrl.select_window(it.unlinked_window.window_id, it.unlinked_window.pane_id)
@@ -1590,21 +2178,52 @@ class AgySessionManagerApp(App):
         if self._pending_mode is not None:
             self._clear_confirm()
         lv = self.query_one("#session-list", ListView)
-        waiting_live: list[tuple[int, str, str, str]] = []  # (list_idx, window_id, pane_id, title)
-        waiting_other: list[tuple[int, data.SessionInfo]] = []
+        # Collect waiting entries from full state so collapsed workspace groups are also found
+        waiting_live: list[tuple[str, str, str, str, str]] = []  # (key_id, window_id, pane_id, title, ws_norm)
+        waiting_other: list[tuple[str, data.SessionInfo, str]] = []  # (key_id, session, ws_norm)
 
-        for idx, child in enumerate(lv.children):
-            if not isinstance(child, SessionListItem) or child.disabled:
-                continue
-            if child.unlinked_window is not None and child.unlinked_window.waiting_for_user:
-                w = child.unlinked_window
-                waiting_live.append((idx, w.window_id, w.pane_id, w.title or w.window_name))
-            elif child.session is not None and child.session.state_kind == "waiting":
-                s = child.session
+        unlinked_list = [w for w in self._active_windows if not w.conv_id]
+        if self.scope_workspace:
+            norm_scope = data.normalize_workspace_path(self.scope_workspace)
+            unlinked_list = [w for w in unlinked_list if data.normalize_workspace_path(w.cwd) == norm_scope]
+
+        for w in unlinked_list:
+            if w.waiting_for_user:
+                waiting_live.append(
+                    (
+                        f"win:{w.pane_id or w.window_id}",
+                        w.window_id,
+                        w.pane_id,
+                        w.title or w.window_name,
+                        data.normalize_workspace_path(w.cwd),
+                    )
+                )
+        for s in self._sessions:
+            if s.state_kind == "waiting":
+                ws_norm = data.normalize_workspace_path(s.workspace_path)
                 if s.tmux_window_id:
-                    waiting_live.append((idx, s.tmux_window_id, s.tmux_pane_id or "", s.display_title))
+                    waiting_live.append(
+                        (
+                            f"conv:{s.conversation_id}",
+                            s.tmux_window_id,
+                            s.tmux_pane_id or "",
+                            s.display_title,
+                            ws_norm,
+                        )
+                    )
                 else:
-                    waiting_other.append((idx, s))
+                    waiting_other.append((f"conv:{s.conversation_id}", s, ws_norm))
+
+        def _focus_row(target_key: str, ws_norm: str) -> None:
+            if self.group_by_workspace and ws_norm in self.collapsed_workspaces:
+                self.collapsed_workspaces.discard(ws_norm)
+                data.set_collapsed_workspaces(self.collapsed_workspaces)
+                self._refresh_data(force=True, select_key=target_key)
+                return
+            for idx, child in enumerate(lv.children):
+                if isinstance(child, SessionListItem) and child.key_id == target_key:
+                    lv.index = idx
+                    break
 
         if waiting_live:
             chosen = waiting_live[0]
@@ -1613,15 +2232,15 @@ class AgySessionManagerApp(App):
                 if self._last_jumped_waiting_wid in keys:
                     next_pos = (keys.index(self._last_jumped_waiting_wid) + 1) % len(waiting_live)
                     chosen = waiting_live[next_pos]
-            idx, wid, pid, _title = chosen
+            key_id, wid, pid, _title, ws_norm = chosen
             self._last_jumped_waiting_wid = pid or wid
-            lv.index = idx
+            _focus_row(key_id, ws_norm)
             tmux_ctrl.select_window(wid, pid)
             return
 
         if waiting_other:
-            idx, s = waiting_other[0]
-            lv.index = idx
+            key_id, s, ws_norm = waiting_other[0]
+            _focus_row(key_id, ws_norm)
             if s.is_externally_locked:
                 self.notify(t("notify_waiting_ext", title=s.display_title), severity="warning")
             else:
@@ -1699,6 +2318,17 @@ class AgySessionManagerApp(App):
 
         self.push_screen(SplitTargetModal(first, candidates, can_unsplit=can_unsplit), _after)
 
+    def action_toggle_group_workspace(self) -> None:
+        if self._pending_mode is not None:
+            self._clear_confirm()
+        self.group_by_workspace = not self.group_by_workspace
+        data.set_group_by_workspace(self.group_by_workspace)
+        self._refresh_data(force=True)
+        self.notify(
+            t("notify_group_on") if self.group_by_workspace else t("notify_group_off"),
+            severity="information",
+        )
+
     def action_toggle_tree(self) -> None:
         if self._pending_mode is not None:
             self._clear_confirm()
@@ -1709,6 +2339,13 @@ class AgySessionManagerApp(App):
         if self._pending_mode is not None:
             self._clear_confirm()
 
+        default_cwd = self._target_workspace_cwd(allow_missing=False)
+        known = data.list_known_workspaces(
+            current_cwd=default_cwd,
+            extra_paths=[self.launch_cwd],
+            only_existing=True,
+        )
+
         def _after(res: Optional[tuple[str, str]]) -> None:
             if res is None:
                 return
@@ -1716,7 +2353,24 @@ class AgySessionManagerApp(App):
             if not tmux_ctrl.spawn_new_session(cwd=cwd, extra_args=extra_args):
                 self.notify(t("notify_quick_chat_fail"), severity="error")
 
-        self.push_screen(NewSessionModal(self.launch_cwd), _after)
+        self.push_screen(NewSessionModal(default_cwd, known_workspaces=known), _after)
+
+    def action_quick_new_session(self) -> None:
+        """Instantly launch a new session in the highlighted workspace directory (Shift+N)."""
+        if self._pending_mode is not None:
+            self._clear_confirm()
+        it = self._current_item()
+        if it is not None and it.workspace_group is not None:
+            g = it.workspace_group
+            if g.norm_path and not g.exists:
+                self.notify(t("notify_cwd_invalid", path=g.norm_path), severity="error")
+                return
+        target = self._target_workspace_cwd(allow_missing=False)
+        if not Path(target).is_dir():
+            self.notify(t("notify_cwd_invalid", path=target), severity="error")
+            return
+        if not tmux_ctrl.spawn_new_session(cwd=target):
+            self.notify(t("notify_quick_chat_fail"), severity="error")
 
     def _show_confirm(self, mode: str, message: str, danger: bool = False) -> None:
         self._pending_mode = mode
@@ -1797,7 +2451,27 @@ class AgySessionManagerApp(App):
         if self._pending_mode is not None:
             self._clear_confirm()
         it = self._current_item()
-        if it is None or it.session is None:
+        if it is None:
+            return
+        if it.workspace_group is not None:
+            cids = [s.conversation_id for s in it.workspace_group.sessions]
+            if not cids:
+                return
+            if all(cid in self.selected_ids for cid in cids):
+                for cid in cids:
+                    self.selected_ids.discard(cid)
+            else:
+                for cid in cids:
+                    self.selected_ids.add(cid)
+            lv = self.query_one("#session-list", ListView)
+            for child in lv.children:
+                if isinstance(child, SessionListItem) and child.session is not None:
+                    if child.session.conversation_id in cids:
+                        child.set_multi_selected(child.session.conversation_id in self.selected_ids, self.frame)
+            self._refresh_group_selection_markers()
+            self._update_top_bar()
+            return
+        if it.session is None:
             return
         cid = it.session.conversation_id
         if cid in self.selected_ids:
@@ -1806,6 +2480,7 @@ class AgySessionManagerApp(App):
         else:
             self.selected_ids.add(cid)
             it.set_multi_selected(True, self.frame)
+        self._refresh_group_selection_markers()
         self._update_top_bar()
 
     def action_toggle_select_all(self) -> None:
@@ -1823,6 +2498,7 @@ class AgySessionManagerApp(App):
                     child.session.conversation_id in self.selected_ids,
                     self.frame,
                 )
+        self._refresh_group_selection_markers()
         self._update_top_bar()
 
     def action_delete_sessions(self) -> None:
@@ -1869,6 +2545,8 @@ class AgySessionManagerApp(App):
             it = self._current_item()
             if it is None:
                 return
+            if it.workspace_group is not None:
+                return
             if it.session is None:
                 self.notify(t("notify_unsaved_delete"), severity="warning")
                 return
@@ -1896,7 +2574,22 @@ class AgySessionManagerApp(App):
         if self._pending_mode is not None:
             self._clear_confirm()
         it = self._current_item()
-        if it is None or it.session is None:
+        if it is None:
+            return
+        if it.workspace_group is not None:
+            g = it.workspace_group
+            if not g.norm_path:
+                self.notify(t("notify_ws_no_dir_pin"), severity="warning")
+                return
+            is_pinned = data.toggle_pin_workspace(g.norm_path)
+            name, _ = _split_workspace_label(g.norm_path)
+            self._refresh_data(force=True)
+            self.notify(
+                t("notify_ws_pinned", name=name) if is_pinned else t("notify_ws_unpinned", name=name),
+                severity="information",
+            )
+            return
+        if it.session is None:
             return
         data.toggle_pin(it.session.conversation_id)
         self._refresh_data(force=True)
@@ -1909,7 +2602,10 @@ class AgySessionManagerApp(App):
     def action_toggle_scope(self) -> None:
         if self._pending_mode is not None:
             self._clear_confirm()
-        self.all_workspaces = not self.all_workspaces
+        if self.scope_workspace is None:
+            self.scope_workspace = self._target_workspace_cwd(allow_missing=False)
+        else:
+            self.scope_workspace = None
         self._refresh_data(force=True)
 
     def action_focus_quick_chat(self) -> None:
@@ -1924,8 +2620,8 @@ class AgySessionManagerApp(App):
         if self._pending_mode is not None:
             self._clear_confirm()
 
-    @on(events.Click, "#quick-chat-cwd")
-    def _on_quick_chat_cwd_click(self) -> None:
+    @on(events.Click, "#quick-chat-bar")
+    def _on_quick_chat_bar_click(self) -> None:
         self.action_focus_quick_chat()
 
     @on(Input.Submitted, "#quick-chat-input")
@@ -1935,7 +2631,8 @@ class AgySessionManagerApp(App):
             return
         inp = self.query_one("#quick-chat-input", QuickChatInput)
         inp.value = ""
-        ok = tmux_ctrl.spawn_new_session(cwd=self.launch_cwd, initial_prompt=prompt)
+        target_cwd = self._target_workspace_cwd(allow_missing=False)
+        ok = tmux_ctrl.spawn_new_session(cwd=target_cwd, initial_prompt=prompt)
         if ok:
             self.query_one("#session-list", ListView).focus()
             self._refresh_data(force=True)
@@ -1978,6 +2675,7 @@ class AgySessionManagerApp(App):
             for child in lv.children:
                 if isinstance(child, SessionListItem) and child.session is not None:
                     child.set_multi_selected(False, self.frame)
+            self._refresh_group_selection_markers()
             self._update_top_bar()
 
     @on(Input.Changed, "#search-input")
@@ -2011,10 +2709,28 @@ class AgySessionManagerApp(App):
     def action_quit_prompt(self) -> None:
         if self._pending_mode == "quit":
             self._clear_confirm()
-            tmux_ctrl.detach_client()
+            if not tmux_ctrl.detach_client() and not os.environ.get("TMUX"):
+                self.exit()
             return
         active_cnt = len(self._active_windows)
         self._show_confirm("quit", t("confirm_quit", n=active_cnt), danger=False)
+
+    async def _request_quit_prompt(self) -> None:
+        while len(self.screen_stack) > 1:
+            await self.pop_screen()
+        try:
+            self.query_one("#session-list", ListView).focus()
+        except Exception:
+            pass
+        self.action_quit_prompt()
+
+    async def action_quit(self) -> None:
+        """Override Textual's default Ctrl+Q quit so it never closes the manager tmux window."""
+        await self._request_quit_prompt()
+
+    async def action_help_quit(self) -> None:
+        """Override Textual's default Ctrl+C hint so it opens the safe quit prompt."""
+        await self._request_quit_prompt()
 
 
 def main() -> None:

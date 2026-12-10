@@ -446,8 +446,9 @@ def detect_waiting_prompt(window_id: str) -> bool:
     return False
 
 
-def detach_client() -> None:
-    _run_tmux("detach-client")
+def detach_client() -> bool:
+    res = _run_tmux("detach-client")
+    return res.returncode == 0
 
 
 def kill_server() -> None:

@@ -12,9 +12,28 @@ APP_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
 
 VENV_PY="$APP_DIR/.venv/bin/python"
 TMUX_CONF="$APP_DIR/tmux.conf"
-TMUX_SOCKET="agym"
+TMUX_SOCKET="${AGYM_TMUX_SOCKET:-agym}"
 TMUX_SESSION="main"
 LAUNCH_CWD="$(pwd)"
+
+tmx() { env -u TMUX tmux -L "$TMUX_SOCKET" "$@"; }
+
+# Internal: run a command inside a session window and keep the window open when it
+# fails right away (bad flag, agy missing...), so the error is readable.
+if [ "${1:-}" = "__run" ]; then
+  shift
+  start=$(date +%s)
+  rc=0
+  "$@" || rc=$?
+  elapsed=$(( $(date +%s) - start ))
+  if [ "$rc" -ne 0 ] && [ "$elapsed" -lt 5 ]; then
+    echo
+    echo "[agym] '$*' exited with status $rc after ${elapsed}s."
+    echo "[agym] Press Enter to close this window."
+    read -r _ || true
+  fi
+  exit "$rc"
+fi
 
 if [ ! -x "$VENV_PY" ]; then
   echo "Error: virtualenv not found at $VENV_PY" >&2
@@ -23,6 +42,18 @@ if [ ! -x "$VENV_PY" ]; then
 fi
 
 case "${1:-}" in
+  __manager)
+    # Internal: run the Session Manager TUI; keep a crash on screen instead of losing it
+    rc=0
+    "$VENV_PY" "$APP_DIR/tui.py" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      echo
+      echo "[agym] Session Manager exited with status $rc."
+      echo "[agym] Press Enter to close, then run 'agym' again to restart it."
+      read -r _ || true
+    fi
+    exit "$rc"
+    ;;
   -h|--help)
     cat <<'EOF'
 agym - AGY Session Manager
@@ -35,7 +66,7 @@ Usage:
 
 Shortcuts inside an agy session:
   ← (empty input)   Return to Session Manager (passes through normally when typing)
-  Alt+← / Ctrl+←    Return to Session Manager (instant, anytime)
+  Alt+←             Return to Session Manager (instant, anytime)
 
 Shortcuts inside Session Manager:
   Enter             Open / resume / switch to selected session
@@ -49,7 +80,7 @@ Shortcuts inside Session Manager:
   t                 Toggle fork/subagent tree view
   i                 Focus bottom quick-chat input (type prompt & press Enter to start a new session)
   n                 Launch a new agy session (with Tab directory auto-completion)
-  k                 Close an active background session window
+  k                 Close an active background session window (press k again to confirm)
   r                 Rename session (synced to AGY annotations & DB)
   p                 Pin / unpin session
   /                 Search sessions (title, workspace, and FTS5 full-text)
@@ -74,24 +105,29 @@ for s in data.fetch_sessions(limit=25):
     exit 0
     ;;
   kill|kill-server)
-    env -u TMUX tmux -L "$TMUX_SOCKET" kill-server 2>/dev/null || true
+    tmx kill-server 2>/dev/null || true
     echo "Stopped agym server."
     exit 0
     ;;
 esac
 
+LANG_PREFIX=""
+[ -n "${AGYM_LANG:-}" ] && LANG_PREFIX="AGYM_LANG=$(printf '%q' "$AGYM_LANG") "
+MANAGER_CMD="${LANG_PREFIX}AGYM_LAUNCH_CWD=$(printf '%q' "$LAUNCH_CWD") $(printf '%q' "$APP_DIR/agym") __manager"
+
 # Start dedicated tmux server with Session Manager in window 0 if not running
-if ! env -u TMUX tmux -L "$TMUX_SOCKET" has-session -t "$TMUX_SESSION" 2>/dev/null; then
-  LANG_PREFIX=""
-  [ -n "${AGYM_LANG:-}" ] && LANG_PREFIX="AGYM_LANG=$(printf '%q' "$AGYM_LANG") "
-  env -u TMUX AGYM_APP_DIR="$APP_DIR" tmux -L "$TMUX_SOCKET" -f "$TMUX_CONF" new-session -d -s "$TMUX_SESSION" -n manager \
-    "${LANG_PREFIX}AGYM_LAUNCH_CWD=$(printf '%q' "$LAUNCH_CWD") $(printf '%q' "$VENV_PY") $(printf '%q' "$APP_DIR/tui.py")"
-  env -u TMUX tmux -L "$TMUX_SOCKET" set-environment -g AGYM_APP_DIR "$APP_DIR"
-  env -u TMUX tmux -L "$TMUX_SOCKET" set-option -g @agym_launch_cwd "$LAUNCH_CWD"
+if ! tmx has-session -t "$TMUX_SESSION" 2>/dev/null; then
+  env -u TMUX AGYM_APP_DIR="$APP_DIR" tmux -L "$TMUX_SOCKET" -f "$TMUX_CONF" new-session -d -s "$TMUX_SESSION" -n manager "$MANAGER_CMD"
+  tmx set-environment -g AGYM_APP_DIR "$APP_DIR"
+  tmx set-option -g @agym_launch_cwd "$LAUNCH_CWD"
 else
-  env -u TMUX tmux -L "$TMUX_SOCKET" set-environment -g AGYM_APP_DIR "$APP_DIR"
-  env -u TMUX tmux -L "$TMUX_SOCKET" set-option -g @agym_launch_cwd "$LAUNCH_CWD"
-  env -u TMUX tmux -L "$TMUX_SOCKET" select-window -t "$TMUX_SESSION:manager" 2>/dev/null || true
+  tmx set-environment -g AGYM_APP_DIR "$APP_DIR"
+  tmx set-option -g @agym_launch_cwd "$LAUNCH_CWD"
+  # The manager window is gone (TUI crashed or was closed) while sessions live on: bring it back
+  if ! tmx list-windows -t "$TMUX_SESSION" -F '#{window_name}' 2>/dev/null | grep -qx manager; then
+    tmx new-window -d -t "$TMUX_SESSION:" -n manager "$MANAGER_CMD"
+  fi
+  tmx select-window -t "$TMUX_SESSION:manager" 2>/dev/null || true
 fi
 
 exec env -u TMUX tmux -L "$TMUX_SOCKET" attach-session -t "$TMUX_SESSION"

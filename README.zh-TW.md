@@ -8,7 +8,7 @@
 
 ## 主要特色
 
-- **無縫快速切回 Manager**：在任何 `agy` session 視窗中於空白輸入框按 **`←`**（或任意時刻按 **`Alt+←`** / **`Ctrl+←`**）即可立即切回 Session Manager，原本的 session 會在背景持續執行不中斷。
+- **無縫快速切回 Manager**：在任何 `agy` session 視窗中於空白輸入框按 **`←`**（或任意時刻按 **`Alt+←`**）即可立即切回 Session Manager，原本的 session 會在背景持續執行不中斷。
 - **即時狀態動畫與權限提醒**：直接唯讀整合 `agy` 原生的 `conversation_summaries.db`、`presence/*.lock` 與即時 tmux 畫面偵測，呈現每個 session 的狀態：
   - `⚠`（紅／黃閃爍 + `WAITING`）：正在等待使用者權限確認或輸入（置頂顯示，按 **`w`** 一鍵輪流跳轉處理）
   - `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`（青色動畫）：`RUNNING` 執行中
@@ -100,7 +100,7 @@ rm -rf ~/.local/share/agy-session-manager
 | 快捷鍵 | 功能 |
 | :--- | :--- |
 | **`←`**（空白輸入框） | 切回 Session Manager（輸入文字中時正常移動游標） |
-| **`Alt+←`** / **`Ctrl+←`** | 無條件瞬間切回 Session Manager |
+| **`Alt+←`** | 無條件瞬間切回 Session Manager |
 
 #### 在 Session Manager TUI 內
 | 快捷鍵 | 功能 |
@@ -117,7 +117,7 @@ rm -rf ~/.local/share/agy-session-manager
 | **`t`** | 切換 Fork / Subagent 樹狀檢視模式 |
 | **`i`** | 聚焦管理畫面下方的快速新對話輸入框（或直接點擊）：輸入對話並按 `Enter` 直接開啟新對話（`Esc` / `↑` 返回列表） |
 | **`n`** | 開啟新 `agy` session（支援 **`Tab`** 目錄自動補全與額外旗標如 `--mode plan`） |
-| **`k`** | 關閉目前游標對應的背景執行視窗／pane（保留對話歷史紀錄） |
+| **`k`** | 關閉目前游標對應的背景執行視窗／pane（保留對話歷史紀錄）：下方顯示確認列，再按一次 **`k`** 確認、`Esc` 取消 |
 | **`r`** | 重新命名 session（同步寫入 AGY 的 `annotations/<id>.pbtxt` 與 `conversation_summaries.db`） |
 | **`p`** | 釘選 / 取消釘選（`★` 置頂顯示） |
 | **`/`** | 開啟搜尋列（支援標題、目錄與 FTS5 全文檢索），`Esc` 清除並關閉 |
@@ -140,12 +140,23 @@ agy-session-manager/
 ├── data.py          # 唯讀 SQLite / FTS5 / presence lock / transcript / 樹狀與刪除清理
 ├── tmux_ctrl.py     # tmux pane/視窗管理、並排監看與權限提示偵測
 ├── install.sh       # 跨主機一鍵安裝腳本
-└── requirements.txt # Python 套件相依（textual）
+├── requirements.txt # Python 套件相依（textual）
+└── tests/           # 資料層單元測試
 ```
 
 - **平常瀏覽皆採 SQLite 唯讀模式 (`mode=ro`)** 讀取 `~/.gemini/antigravity-cli/conversation_summaries.db`，避免鎖定衝突。
 - **自訂別名、釘選與語系偏好**獨立存放在 `~/.config/agy-session-manager/meta.json`。
-- **刪除操作**採用 WAL 安全的短交易（`busy_timeout = 5000`），且會先關閉對應的 `agym` 背景視窗再清理檔案。
+- **刪除操作**會先關閉對應的 `agym` 背景視窗並等 agy 釋放鎖，先清檔案、再以 WAL 安全的短交易（`busy_timeout = 5000`）移除索引列；正被其他終端或背景 `agy -p` 使用中的 session 會略過不刪。
+- **防呆保護**：被其他 agy 行程佔用的 session 不會重複開啟；正在顯示權限提示的 session 不會收到 `m` / `c` 送出的訊息（避免 Enter 誤答提示）。
+- **視窗自動連結**：以 `n` 或快速輸入列開啟的新對話，會依 presence lock 的持有行程自動對應到正確的對話 ID（需要 Linux 的 `/proc/locks`；macOS 上新視窗維持未連結顯示）。
+- **背景傳訊紀錄**：對歷史 session 送出的 `agy --print` 輸出存於 `~/.cache/agy-session-manager/bg/`，失敗時會在介面提示。
+- **啟動失敗可見**：agy 啟動後數秒內以錯誤結束時，視窗會停留並顯示錯誤；Manager 視窗若意外關閉，再執行一次 `agym` 即會重建。
+
+## 測試
+
+```bash
+.venv/bin/python -m unittest discover -s tests -v
+```
 
 ---
 

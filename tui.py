@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -307,6 +308,9 @@ class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
         if not os.path.isabs(expanded):
             expanded = os.path.join(self.default_cwd, expanded)
         cwd = os.path.normpath(expanded)
+        if not os.path.isdir(cwd):
+            self.notify(t("notify_cwd_invalid", path=cwd), severity="error")
+            return
         args = self.query_one("#args-input", Input).value.strip()
         self.dismiss((cwd, args))
 
@@ -604,6 +608,14 @@ class SessionListItem(ListItem):
             self.add_class("is-selected")
         self._label = Static("", markup=True, classes="row-text")
 
+    def apply_spec(self, spec: dict, frame: int) -> None:
+        """Refresh this row in place from a new spec (same key_id), avoiding a list rebuild."""
+        self.session = spec.get("session")
+        self.unlinked_window = spec.get("unlinked_window")
+        self.section_header = spec.get("section_header")
+        self.tree_prefix = spec.get("tree_prefix", "")
+        self.set_multi_selected(bool(spec.get("selected", False)), frame)
+
     def set_multi_selected(self, selected: bool, frame: int) -> None:
         self.is_multi_selected = selected
         if selected:
@@ -630,11 +642,10 @@ class SessionListItem(ListItem):
             if w.waiting_for_user:
                 blink = (frame // 4) % 2 == 0
                 icon = "[bold #f7768e on #3b1d2a]⚠[/]" if blink else "[bold #e0af68]⚠[/]"
-                tag = "[bold #f7768e]WAITING[/]"
+                tag = f"[bold #f7768e]{t('badge_waiting')}[/]"
             else:
-                spin = SPINNER_RUNNING[frame % len(SPINNER_RUNNING)]
-                icon = f"[bold #7dcfff]{spin}[/]"
-                tag = "[dim cyan](active)[/]"
+                icon = "[bold #7dcfff]●[/]"
+                tag = f"[dim cyan]{t('badge_new_window')}[/]"
             self._label.update(
                 f"{icon} [bold]{title}[/] {tag}\n"
                 f"  [dim]{escape(ws)}[/]"
@@ -647,19 +658,19 @@ class SessionListItem(ListItem):
         if kind == "waiting":
             blink = (frame // 4) % 2 == 0
             icon = "[bold #f7768e on #3b1d2a]⚠[/]" if blink else "[bold #e0af68]⚠[/]"
-            badge = "[bold #f7768e]WAITING[/]"
+            badge = f"[bold #f7768e]{t('badge_waiting')}[/]"
         elif kind == "running":
             icon = f"[bold #73daca]{SPINNER_RUNNING[frame % len(SPINNER_RUNNING)]}[/]"
-            badge = "[#73daca]running[/]"
+            badge = f"[#73daca]{t('badge_running')}[/]"
         elif kind == "background":
             icon = f"[bold #e0af68]{SPINNER_BG[frame % len(SPINNER_BG)]}[/]"
-            badge = "[#e0af68]bg task[/]"
+            badge = f"[#e0af68]{t('badge_bg')}[/]"
         elif kind == "active_idle":
             icon = "[bold #9ece6a]●[/]"
-            badge = "[#9ece6a]active[/]"
+            badge = f"[#9ece6a]{t('badge_active')}[/]"
         elif kind == "external_idle":
             icon = "[#bb9af7]◉[/]"
-            badge = "[#bb9af7]open[/]"
+            badge = f"[#bb9af7]{t('badge_open')}[/]"
         else:
             icon = "[dim]○[/]"
             badge = ""
@@ -672,8 +683,8 @@ class SessionListItem(ListItem):
         sub_indent = " " * len(self.tree_prefix)
         rel = data.format_relative_time(s.last_modified_ts)
         ws = escape(data.shorten_path(s.workspace_path, 32))
-        split_tag = "[#7dcfff]split[/]" if s.tmux_window_panes > 1 else ""
-        meta_bits = [b for b in [badge, split_tag, rel, f"{s.step_count} steps", ws] if b]
+        split_tag = f"[#7dcfff]{t('badge_split')}[/]" if s.tmux_window_panes > 1 else ""
+        meta_bits = [b for b in [badge, split_tag, rel, t("steps", n=s.step_count), ws] if b]
         meta_line = " [dim]·[/] ".join(meta_bits)
         self._label.update(
             f"{chk}{prefix_str}{icon} {pin}[bold]{title}[/]{agent_tag}\n"
@@ -940,8 +951,12 @@ class AgySessionManagerApp(App):
         self._active_windows: list[tmux_ctrl.TmuxSessionWindow] = []
         self._sessions: list[data.SessionInfo] = []
         self.selected_ids: set[str] = set()
-        self._pending_mode: Optional[str] = None  # "delete" | "quit" | None
+        self._pending_mode: Optional[str] = None  # "delete" | "kill" | "quit" | None
         self._pending_delete_targets: list[data.SessionInfo] = []
+        self._pending_kill: Optional[tuple[str, str]] = None  # (window_id, pane_id)
+        self._gen: int = 0  # bumped on every foreground refresh; stale poll results are dropped
+        self._poll_busy: bool = False
+        self._search_timer = None
         self._rebuilding_list: bool = False
         self._last_jumped_waiting_wid: Optional[str] = None
 
@@ -983,18 +998,88 @@ class AgySessionManagerApp(App):
         lv = self.query_one("#session-list", ListView)
         for item in lv.children:
             if isinstance(item, SessionListItem) and item.section_header is None:
-                if item.unlinked_window is not None or (
+                if (item.unlinked_window is not None and item.unlinked_window.waiting_for_user) or (
                     item.session is not None
                     and item.session.state_kind in ("waiting", "running", "background")
                 ):
                     item.render_row(self.frame)
 
     def _poll_data(self) -> None:
-        if self._pending_mode is not None:
+        """Periodic refresh. All tmux / SQLite / file work runs in a worker thread."""
+        if self._pending_mode is not None or self._poll_busy:
             return
-        self.launch_cwd = tmux_ctrl.get_launch_cwd()
-        self._update_quick_chat_bar()
-        self._refresh_data(force=False)
+        self._poll_busy = True
+        gen = self._gen
+        all_ws = self.all_workspaces
+        query = self.search_query
+
+        def _worker() -> None:
+            launch_cwd = ""
+            state = None
+            try:
+                launch_cwd = tmux_ctrl.get_launch_cwd()
+                state = self._collect_state(all_ws, launch_cwd, query)
+            except Exception:
+                state = None
+            try:
+                self.call_from_thread(self._poll_done, gen, launch_cwd, state)
+            except Exception:
+                self._poll_busy = False
+
+        self.run_worker(_worker, thread=True, group="poll")
+
+    def _poll_done(self, gen: int, launch_cwd: str, state) -> None:
+        self._poll_busy = False
+        # A foreground refresh or a confirm prompt happened meanwhile: this snapshot is stale
+        if state is None or gen != self._gen or self._pending_mode is not None:
+            return
+        if launch_cwd and launch_cwd != self.launch_cwd:
+            self.launch_cwd = launch_cwd
+            self._update_quick_chat_bar()
+        windows, sessions = state
+        self._apply_state(windows, sessions, force=False)
+
+    @staticmethod
+    def _autolink_windows(
+        windows: list[tmux_ctrl.TmuxSessionWindow],
+        sessions: list[data.SessionInfo],
+    ) -> None:
+        """Tag tmux panes with the conversation their agy process actually holds.
+
+        Windows started with `n` / quick chat have no conversation ID at spawn time, and
+        agy can switch conversation inside a window. The presence lock owner PID tells
+        which conversation each pane is running.
+        """
+        holders = data.presence_lock_holders()
+        if not holders:
+            return
+        parents = {s.conversation_id: s.parent_conversation_id for s in sessions}
+        for w in windows:
+            if not w.pane_pid:
+                continue
+            held = [cid for cid, pid in holders.items() if data.pid_is_descendant(pid, w.pane_pid)]
+            if not held or w.conv_id in held:
+                continue
+            # Subagent conversations are locked by the same process; link the top-level one
+            roots = [cid for cid in held if not parents.get(cid)]
+            pick = roots or held
+            if len(pick) == 1:
+                tmux_ctrl.link_window(w, pick[0])
+
+    def _collect_state(
+        self, all_workspaces: bool, launch_cwd: str, query: str
+    ) -> tuple[list[tmux_ctrl.TmuxSessionWindow], list[data.SessionInfo]]:
+        """Gather tmux + AGY state. Touches no widgets, so it is safe off the UI thread."""
+        windows = tmux_ctrl.list_session_windows()
+        sessions = data.fetch_sessions(
+            limit=200,
+            workspace_filter=None if all_workspaces else launch_cwd,
+            search_query=query,
+        )
+        self._autolink_windows(windows, sessions)
+        for w in windows:
+            w.waiting_for_user = tmux_ctrl.detect_waiting_prompt(w.pane_id or w.window_id)
+        return windows, sessions
 
     def _update_quick_chat_bar(self) -> None:
         cwd_el = self.query_one("#quick-chat-cwd", Static)
@@ -1004,13 +1089,20 @@ class AgySessionManagerApp(App):
     def _update_top_bar(self) -> None:
         scope_el = self.query_one("#scope-badge", Static)
         active_cnt = len(self._active_windows)
-        sel_cnt = len(self.selected_ids)
+        visible_ids = {s.conversation_id for s in self._sessions}
+        sel_cnt = len(self.selected_ids & visible_ids)
+        hidden_cnt = len(self.selected_ids) - sel_cnt
         unlinked_wait = sum(1 for w in self._active_windows if not w.conv_id and w.waiting_for_user)
         sess_wait = sum(1 for s in self._sessions if s.state_kind == "waiting")
         wait_cnt = unlinked_wait + sess_wait
         wait_part = f"  [bold #f7768e]{t('waiting_badge', n=wait_cnt)}[/]" if wait_cnt > 0 else ""
         tree_part = f"  [bold #bb9af7]{t('tree_badge')}[/]" if self.tree_view else ""
-        sel_part = f"  [bold #f7768e]{t('selected_badge', n=sel_cnt)}[/]" if sel_cnt > 0 else ""
+        if hidden_cnt > 0:
+            sel_part = f"  [bold #f7768e]{t('selected_badge_hidden', n=sel_cnt, h=hidden_cnt)}[/]"
+        elif sel_cnt > 0:
+            sel_part = f"  [bold #f7768e]{t('selected_badge', n=sel_cnt)}[/]"
+        else:
+            sel_part = ""
         active_part = f"[dim]{t('active_count', n=active_cnt)}[/]"
         if self.all_workspaces:
             scope_el.update(
@@ -1023,18 +1115,19 @@ class AgySessionManagerApp(App):
             )
 
     def _refresh_data(self, force: bool = False) -> None:
-        windows = tmux_ctrl.list_session_windows()
-        for w in windows:
-            w.waiting_for_user = tmux_ctrl.detect_waiting_prompt(w.pane_id or w.window_id)
+        """Synchronous refresh, used right after a user action so the list reflects it at once."""
+        self._gen += 1
+        windows, sessions = self._collect_state(self.all_workspaces, self.launch_cwd, self.search_query)
+        self._apply_state(windows, sessions, force=force)
+
+    def _apply_state(
+        self,
+        windows: list[tmux_ctrl.TmuxSessionWindow],
+        sessions: list[data.SessionInfo],
+        force: bool = False,
+    ) -> None:
         win_by_cid = {w.conv_id: w for w in windows if w.conv_id}
         unlinked = [w for w in windows if not w.conv_id]
-
-        ws_filter = None if self.all_workspaces else self.launch_cwd
-        sessions = data.fetch_sessions(
-            limit=200,
-            workspace_filter=ws_filter,
-            search_query=self.search_query,
-        )
 
         for s in sessions:
             w = win_by_cid.get(s.conversation_id)
@@ -1078,11 +1171,12 @@ class AgySessionManagerApp(App):
                         s.is_externally_locked,
                         s.waiting_for_user,
                         s.pinned,
+                        s.state_kind,
                     )
                     for s in active_sessions
                 ],
                 [
-                    (s.conversation_id, s.display_title, s.step_count, s.pinned, s.is_externally_locked)
+                    (s.conversation_id, s.display_title, s.step_count, s.pinned, s.is_externally_locked, s.state_kind)
                     for s in history_sessions
                 ],
                 self.all_workspaces,
@@ -1099,69 +1193,58 @@ class AgySessionManagerApp(App):
         lv = self.query_one("#session-list", ListView)
         selected_key = self._current_key()
 
+        specs: list[dict] = []
+
+        def _sess_spec(sess: data.SessionInfo, prefix: str = "") -> dict:
+            return {
+                "key_id": f"conv:{sess.conversation_id}",
+                "session": sess,
+                "selected": sess.conversation_id in self.selected_ids,
+                "tree_prefix": prefix,
+            }
+
+        def _win_spec(w: tmux_ctrl.TmuxSessionWindow) -> dict:
+            return {"key_id": f"win:{w.pane_id or w.window_id}", "unlinked_window": w}
+
+        if self.tree_view:
+            if unlinked:
+                specs.append({"key_id": "__hdr_unlinked", "section_header": t("sec_live_windows", n=len(unlinked))})
+                specs.extend(_win_spec(w) for w in unlinked)
+            combined = active_sessions + history_sessions
+            if combined:
+                tree_rows = data.build_session_tree(combined)
+                specs.append({"key_id": "__hdr_tree", "section_header": t("sec_tree", n=len(tree_rows))})
+                specs.extend(_sess_spec(sess, prefix) for sess, prefix in tree_rows)
+        else:
+            total_active = len(unlinked) + len(active_sessions)
+            if total_active > 0:
+                specs.append({"key_id": "__hdr_active", "section_header": t("sec_active", n=total_active)})
+                specs.extend(_win_spec(w) for w in unlinked)
+                specs.extend(_sess_spec(sess) for sess in active_sessions)
+            if history_sessions:
+                specs.append({"key_id": "__hdr_history", "section_header": t("sec_history", n=len(history_sessions))})
+                specs.extend(_sess_spec(sess) for sess in history_sessions)
+
+        if not specs:
+            specs.append({"key_id": "__empty", "section_header": t("empty_list")})
+
+        # Same rows in the same order: update them in place. This is the common case while a
+        # session is running (step counts tick every second) and keeps scroll position stable.
+        existing = list(lv.children)
+        if (
+            len(existing) == len(specs)
+            and all(isinstance(c, SessionListItem) for c in existing)
+            and [c.key_id for c in existing] == [sp["key_id"] for sp in specs]
+        ):
+            for child, spec in zip(existing, specs):
+                child.apply_spec(spec, self.frame)
+            self._render_preview(self._current_item())
+            return
+
         self._rebuilding_list = True
         try:
             lv.clear()
-            items: list[SessionListItem] = []
-
-            if self.tree_view:
-                if unlinked:
-                    items.append(
-                        SessionListItem(
-                            key_id="__hdr_unlinked",
-                            section_header=t("sec_live_windows", n=len(unlinked)),
-                        )
-                    )
-                    for w in unlinked:
-                        items.append(SessionListItem(key_id=f"win:{w.pane_id or w.window_id}", unlinked_window=w))
-
-                combined = active_sessions + history_sessions
-                if combined:
-                    tree_rows = data.build_session_tree(combined)
-                    items.append(
-                        SessionListItem(
-                            key_id="__hdr_tree",
-                            section_header=t("sec_tree", n=len(tree_rows)),
-                        )
-                    )
-                    for s, prefix in tree_rows:
-                        items.append(
-                            SessionListItem(
-                                key_id=f"conv:{s.conversation_id}",
-                                session=s,
-                                selected=(s.conversation_id in self.selected_ids),
-                                tree_prefix=prefix,
-                            )
-                        )
-            else:
-                total_active = len(unlinked) + len(active_sessions)
-                if total_active > 0:
-                    items.append(SessionListItem(key_id="__hdr_active", section_header=t("sec_active", n=total_active)))
-                    for w in unlinked:
-                        items.append(SessionListItem(key_id=f"win:{w.pane_id or w.window_id}", unlinked_window=w))
-                    for s in active_sessions:
-                        items.append(
-                            SessionListItem(
-                                key_id=f"conv:{s.conversation_id}",
-                                session=s,
-                                selected=(s.conversation_id in self.selected_ids),
-                            )
-                        )
-
-                if history_sessions:
-                    items.append(SessionListItem(key_id="__hdr_history", section_header=t("sec_history", n=len(history_sessions))))
-                    for s in history_sessions:
-                        items.append(
-                            SessionListItem(
-                                key_id=f"conv:{s.conversation_id}",
-                                session=s,
-                                selected=(s.conversation_id in self.selected_ids),
-                            )
-                        )
-
-            if not items:
-                items.append(SessionListItem(key_id="__empty", section_header=t("empty_list")))
-
+            items = [SessionListItem(**spec) for spec in specs]
             for it in items:
                 lv.append(it)
 
@@ -1253,7 +1336,7 @@ class AgySessionManagerApp(App):
 
         hdr.update(
             f"[bold #c0caf5]{escape(s.display_title)}[/]\n"
-            f"{status_label}  [dim]·  {s.step_count} steps  ·  {rel}[/]\n"
+            f"{status_label}  [dim]·  {t('steps', n=s.step_count)}  ·  {rel}[/]\n"
             f"[dim]{t('lbl_dir')}[/] {escape(s.workspace_path or '(none)')}\n"
             f"[dim]{t('lbl_id')}[/]  {escape(s.conversation_id)}{parent_line}"
         )
@@ -1293,12 +1376,21 @@ class AgySessionManagerApp(App):
             return
         if it.session is not None:
             s = it.session
+            if s.is_externally_locked and not s.tmux_window_id:
+                # Another agy process (other terminal or a background -p turn) owns this
+                # conversation; opening a second one on top of it would corrupt it.
+                self.notify(t("notify_open_ext", title=s.display_title), severity="warning")
+                return
             cwd = s.workspace_path or self.launch_cwd
-            tmux_ctrl.open_or_resume_session(
+            if not s.tmux_window_id and s.workspace_path and not Path(s.workspace_path).is_dir():
+                self.notify(t("notify_cwd_missing", path=s.workspace_path), severity="warning")
+            ok = tmux_ctrl.open_or_resume_session(
                 conversation_id=s.conversation_id,
                 cwd=cwd,
                 title=s.display_title,
             )
+            if not ok:
+                self.notify(t("notify_open_fail", title=s.display_title), severity="error")
 
     def action_send_message(self) -> None:
         if self._pending_mode is not None:
@@ -1356,17 +1448,24 @@ class AgySessionManagerApp(App):
                 ok_cnt = 0
                 fail_cnt = 0
                 skipped_ext = 0
+                skipped_wait = 0
+                # Never paste + Enter into a pane showing a permission prompt: the Enter
+                # would answer the prompt (possibly approving it) instead of sending text.
                 if target_wid is not None:
-                    if tmux_ctrl.send_text_to_window(target_wid, msg, submit=True):
+                    if tmux_ctrl.detect_waiting_prompt(target_wid):
+                        skipped_wait += 1
+                    elif tmux_ctrl.send_text_to_window(target_wid, msg, submit=True):
                         ok_cnt += 1
                     else:
                         fail_cnt += 1
                 else:
                     for s in resolved_sessions:
                         if s.tmux_window_id:
-                            ok = tmux_ctrl.send_text_to_window(
-                                s.tmux_pane_id or s.tmux_window_id, msg, submit=True
-                            )
+                            pane = s.tmux_pane_id or s.tmux_window_id
+                            if tmux_ctrl.detect_waiting_prompt(pane):
+                                skipped_wait += 1
+                                continue
+                            ok = tmux_ctrl.send_text_to_window(pane, msg, submit=True)
                         elif s.is_externally_locked:
                             skipped_ext += 1
                             continue
@@ -1375,6 +1474,7 @@ class AgySessionManagerApp(App):
                                 s.conversation_id,
                                 s.workspace_path or launch_cwd,
                                 msg,
+                                on_exit=self._bg_prompt_exit_cb(s.display_title),
                             )
                         if ok:
                             ok_cnt += 1
@@ -1386,10 +1486,14 @@ class AgySessionManagerApp(App):
                         self.selected_ids.clear()
                     if ok_cnt > 0 or was_multi:
                         self._refresh_data(force=True)
-                    if skipped_ext and not ok_cnt and not fail_cnt:
+                    extra = t("notify_msg_partial_ext", n=skipped_ext) if skipped_ext else ""
+                    if skipped_wait:
+                        extra += t("notify_msg_partial_wait", n=skipped_wait)
+                    if skipped_wait and not (ok_cnt or fail_cnt or skipped_ext):
+                        self.notify(t("notify_msg_wait_only", n=skipped_wait), severity="warning")
+                    elif skipped_ext and not (ok_cnt or fail_cnt or skipped_wait):
                         self.notify(t("notify_msg_skipped_only", n=skipped_ext), severity="warning")
-                    elif fail_cnt or skipped_ext:
-                        extra = t("notify_msg_partial_ext", n=skipped_ext) if skipped_ext else ""
+                    elif fail_cnt or skipped_ext or skipped_wait:
                         self.notify(
                             t("notify_msg_partial", ok=ok_cnt, fail=fail_cnt, extra=extra),
                             severity="warning",
@@ -1402,6 +1506,21 @@ class AgySessionManagerApp(App):
             self.run_worker(_worker, thread=True)
 
         self.push_screen(SendMessageModal(summary), _after)
+
+    def _bg_prompt_exit_cb(self, title: str):
+        """Build an on_exit callback reporting a failed background `agy -p` turn."""
+
+        def _cb(rc: int, log_path: str) -> None:
+            if rc == 0:
+                return
+            self.call_from_thread(
+                self.notify,
+                t("notify_bg_fail", title=title, rc=rc, log=log_path or "-"),
+                severity="error",
+                timeout=12,
+            )
+
+        return _cb
 
     def action_handover_context(self) -> None:
         if self._pending_mode is not None:
@@ -1431,24 +1550,29 @@ class AgySessionManagerApp(App):
             launch_cwd = self.launch_cwd
 
             def _worker() -> None:
+                ext_skip = False
+                wait_skip = False
+                ok = False
                 if tgt.tmux_window_id:
-                    ok = tmux_ctrl.send_text_to_window(
-                        tgt.tmux_pane_id or tgt.tmux_window_id, handover_text, submit=True
-                    )
-                    ext_skip = False
+                    pane = tgt.tmux_pane_id or tgt.tmux_window_id
+                    if tmux_ctrl.detect_waiting_prompt(pane):
+                        wait_skip = True
+                    else:
+                        ok = tmux_ctrl.send_text_to_window(pane, handover_text, submit=True)
                 elif tgt.is_externally_locked:
-                    ok = False
                     ext_skip = True
                 else:
                     ok = tmux_ctrl.send_background_prompt(
                         tgt.conversation_id,
                         tgt.workspace_path or launch_cwd,
                         handover_text,
+                        on_exit=self._bg_prompt_exit_cb(tgt.display_title),
                     )
-                    ext_skip = False
 
                 def _finish() -> None:
-                    if ext_skip:
+                    if wait_skip:
+                        self.notify(t("notify_handover_wait", title=tgt.display_title), severity="warning")
+                    elif ext_skip:
                         self.notify(t("notify_handover_ext", title=tgt.display_title), severity="warning")
                     elif ok:
                         self._refresh_data(force=True)
@@ -1589,7 +1713,8 @@ class AgySessionManagerApp(App):
             if res is None:
                 return
             cwd, extra_args = res
-            tmux_ctrl.spawn_new_session(cwd=cwd, extra_args=extra_args)
+            if not tmux_ctrl.spawn_new_session(cwd=cwd, extra_args=extra_args):
+                self.notify(t("notify_quick_chat_fail"), severity="error")
 
         self.push_screen(NewSessionModal(self.launch_cwd), _after)
 
@@ -1606,6 +1731,7 @@ class AgySessionManagerApp(App):
     def _clear_confirm(self) -> None:
         self._pending_mode = None
         self._pending_delete_targets = []
+        self._pending_kill = None
         bar = self.query_one("#confirm-bar", Static)
         bar.update("")
         bar.remove_class("visible")
@@ -1617,6 +1743,13 @@ class AgySessionManagerApp(App):
             tmux_ctrl.kill_server()
             self.exit()
             return
+        # Second 'k' confirms closing the window ('k' is also vim "up", so never act on one press)
+        if self._pending_mode == "kill" and self._pending_kill is not None:
+            wid, pid = self._pending_kill
+            self._clear_confirm()
+            tmux_ctrl.kill_window(wid, pid)
+            self._refresh_data(force=True)
+            return
         if self._pending_mode is not None:
             self._clear_confirm()
         it = self._current_item()
@@ -1624,15 +1757,18 @@ class AgySessionManagerApp(App):
             return
         wid: Optional[str] = None
         pid: str = ""
+        title = ""
         if it.unlinked_window is not None:
             wid = it.unlinked_window.window_id
             pid = it.unlinked_window.pane_id
+            title = it.unlinked_window.title or it.unlinked_window.window_name
         elif it.session is not None and it.session.tmux_window_id:
             wid = it.session.tmux_window_id
             pid = it.session.tmux_pane_id or ""
+            title = it.session.display_title
         if wid:
-            tmux_ctrl.kill_window(wid, pid)
-            self._refresh_data(force=True)
+            self._pending_kill = (wid, pid)
+            self._show_confirm("kill", t("confirm_kill", title=escape(title)), danger=True)
 
     def action_rename_selected(self) -> None:
         if self._pending_mode is not None:
@@ -1694,9 +1830,19 @@ class AgySessionManagerApp(App):
         if self._pending_mode == "delete" and self._pending_delete_targets:
             targets = list(self._pending_delete_targets)
             self._clear_confirm()
+            killed_cids: list[str] = []
             for s in targets:
                 if s.tmux_window_id:
                     tmux_ctrl.kill_window(s.tmux_window_id, s.tmux_pane_id or "")
+                    killed_cids.append(s.conversation_id)
+            if killed_cids:
+                # Give agy a moment to exit and release its lock before removing its files
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    holders = data.presence_lock_holders()
+                    if not holders or not any(cid in holders for cid in killed_cids):
+                        break
+                    time.sleep(0.1)
             cids = [s.conversation_id for s in targets]
             deleted, failed = data.delete_sessions(cids)
             for cid in deleted:
@@ -1727,6 +1873,14 @@ class AgySessionManagerApp(App):
                 self.notify(t("notify_unsaved_delete"), severity="warning")
                 return
             targets = [it.session]
+
+        # Sessions owned by an agy process outside agym cannot be deleted safely
+        external = [s for s in targets if s.is_externally_locked and not s.tmux_window_id]
+        if external:
+            targets = [s for s in targets if s not in external]
+            self.notify(t("notify_delete_ext", n=len(external)), severity="warning")
+            if not targets:
+                return
 
         self._pending_delete_targets = targets
         has_live = any(s.is_live or s.state_kind in ("waiting", "running", "background") for s in targets)
@@ -1829,6 +1983,13 @@ class AgySessionManagerApp(App):
     @on(Input.Changed, "#search-input")
     def _on_search_changed(self, event: Input.Changed) -> None:
         self.search_query = event.value
+        self._gen += 1  # drop any in-flight poll that used the old query
+        if self._search_timer is not None:
+            self._search_timer.stop()
+        self._search_timer = self.set_timer(0.2, self._apply_search)
+
+    def _apply_search(self) -> None:
+        self._search_timer = None
         self._refresh_data(force=True)
 
     @on(Input.Submitted, "#search-input")

@@ -1,4 +1,7 @@
-"""Read-only data layer for AGY Session Manager."""
+"""Data layer for AGY Session Manager.
+
+Browsing is strictly read-only (SQLite `mode=ro`); only rename and delete write to AGY storage.
+"""
 
 from __future__ import annotations
 
@@ -10,6 +13,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 import urllib.parse
 from pathlib import Path
 from typing import Optional
@@ -24,6 +28,8 @@ IMPLICIT_DIR = AGY_DIR / "implicit"
 PRESENCE_DIR = AGY_DIR / "presence"
 LAST_CONV_CACHE_PATH = AGY_DIR / "cache" / "last_conversations.json"
 META_PATH = Path.home() / ".config" / "agy-session-manager" / "meta.json"
+
+STALE_STATUS_GRACE_SEC = 120
 
 USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 
@@ -47,6 +53,7 @@ class SessionInfo:
     tmux_pane_id: Optional[str] = None
     tmux_window_panes: int = 1
     is_externally_locked: bool = False
+    lock_pid: Optional[int] = None
     waiting_for_user: bool = False
     alias: Optional[str] = None
     pinned: bool = False
@@ -68,12 +75,17 @@ class SessionInfo:
     @property
     def state_kind(self) -> str:
         """Return one of: waiting, running, background, active_idle, external_idle, history."""
-        if self.waiting_for_user or "WAITING" in self.status:
+        if self.waiting_for_user:
             return "waiting"
-        if "RUNNING" in self.status:
-            return "running"
-        if self.not_fully_idle:
-            return "background"
+        # The DB status goes stale when agy is killed mid-turn; only trust it while a
+        # process still owns the session (or it was touched very recently).
+        if self.is_live or (time.time() - self.last_modified_ts) < STALE_STATUS_GRACE_SEC:
+            if "WAITING" in self.status:
+                return "waiting"
+            if "RUNNING" in self.status:
+                return "running"
+            if self.not_fully_idle:
+                return "background"
         if self.is_active_in_tmux:
             return "active_idle"
         if self.is_externally_locked:
@@ -122,17 +134,19 @@ def format_relative_time(ts: float) -> str:
         return ""
     now = datetime.datetime.now(datetime.timezone.utc).timestamp()
     diff = max(0, int(now - ts))
+    import i18n
+
     if diff < 60:
-        return f"{diff}s ago"
+        return i18n.t("rel_s", n=diff)
     if diff < 3600:
-        return f"{diff // 60}m ago"
+        return i18n.t("rel_m", n=diff // 60)
     if diff < 86400:
-        return f"{diff // 3600}h ago"
+        return i18n.t("rel_h", n=diff // 3600)
     if diff < 86400 * 30:
-        return f"{diff // 86400}d ago"
+        return i18n.t("rel_d", n=diff // 86400)
     if diff < 86400 * 365:
-        return f"{diff // (86400 * 30)}mo ago"
-    return f"{diff // (86400 * 365)}y ago"
+        return i18n.t("rel_mo", n=diff // (86400 * 30))
+    return i18n.t("rel_y", n=diff // (86400 * 365))
 
 
 def shorten_path(path: str, max_len: int = 36) -> str:
@@ -208,13 +222,13 @@ def _update_annotation_title(conversation_id: str, new_title: str) -> bool:
         ANNOTATIONS_DIR.mkdir(parents=True, exist_ok=True)
         if ann_path.exists():
             content = ann_path.read_text(encoding="utf-8", errors="replace")
-            if re.search(r'(?m)^\s*title\s*:', content):
-                new_content = re.sub(
-                    r'(?m)^\s*title\s*:\s*"(?:\\.|[^"\\])*"',
-                    title_line,
-                    content,
-                    count=1,
-                )
+            title_re = r"""(?m)^[ \t]*title\s*:\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
+            if re.search(title_re, content):
+                # Callable replacement: backslashes in the title must not be read as a template
+                new_content = re.sub(title_re, lambda _m: title_line, content, count=1)
+            elif re.search(r"(?m)^[ \t]*title\s*:", content):
+                # A title field in a shape we do not understand: leave the file alone
+                return False
             else:
                 sep = "\n" if content and not content.endswith("\n") else ""
                 new_content = f"{content}{sep}{title_line}\n"
@@ -285,8 +299,74 @@ def set_alias(conversation_id: str, alias: str) -> None:
     save_meta(meta)
 
 
-def check_presence_lock(conversation_id: str) -> bool:
-    """Return True if another process holds an flock on presence/<id>.lock."""
+def presence_lock_holders() -> Optional[dict[str, int]]:
+    """Map conversation_id -> PID holding presence/<id>.lock, read from /proc/locks.
+
+    Returns None where /proc/locks is unavailable (non-Linux); callers then fall back
+    to probing with flock. Reading /proc/locks never touches the lock itself, so it
+    cannot race with an agy process that is starting up.
+    """
+    try:
+        with open("/proc/locks", "r", encoding="utf-8", errors="replace") as f:
+            lock_lines = f.read().splitlines()
+    except OSError:
+        return None
+    inode_pid: dict[int, int] = {}
+    for line in lock_lines:
+        parts = line.split()
+        # e.g. "1: FLOCK  ADVISORY  WRITE 1234 08:02:5678 0 EOF" (may carry a "->" blocked marker)
+        if "->" in parts:
+            continue
+        try:
+            pid = int(parts[-4])
+            inode = int(parts[-3].rsplit(":", 1)[1])
+        except (IndexError, ValueError):
+            continue
+        inode_pid.setdefault(inode, pid)
+    holders: dict[str, int] = {}
+    if not inode_pid:
+        return holders
+    try:
+        with os.scandir(PRESENCE_DIR) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".lock"):
+                    continue
+                try:
+                    ino = entry.inode()
+                except OSError:
+                    continue
+                if ino in inode_pid:
+                    holders[entry.name[: -len(".lock")]] = inode_pid[ino]
+    except OSError:
+        pass
+    return holders
+
+
+def pid_is_descendant(pid: int, ancestor: int, max_depth: int = 32) -> bool:
+    """Return True if `pid` is `ancestor` or one of its descendants (Linux /proc only)."""
+    cur = pid
+    for _ in range(max_depth):
+        if cur == ancestor:
+            return True
+        if cur <= 1:
+            return False
+        try:
+            with open(f"/proc/{cur}/stat", "r", encoding="utf-8", errors="replace") as f:
+                stat = f.read()
+            # Field 4 (ppid) follows the parenthesised command name, which may contain spaces
+            cur = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            return False
+    return False
+
+
+def check_presence_lock(conversation_id: str, holders: Optional[dict[str, int]] = None) -> bool:
+    """Return True if another process holds a lock on presence/<id>.lock."""
+    if holders is None:
+        holders = presence_lock_holders()
+    if holders is not None:
+        return conversation_id in holders
+    # Fallback without /proc/locks: probe with a non-blocking flock
     lock_file = PRESENCE_DIR / f"{conversation_id}.lock"
     if not lock_file.exists():
         return False
@@ -321,7 +401,7 @@ def _connect_ro() -> Optional[sqlite3.Connection]:
         return None
 
 
-def search_fts_ids(query: str, limit: int = 80) -> Optional[set[str]]:
+def search_fts_ids(query: str, limit: int = 2000) -> Optional[set[str]]:
     """Run FTS5 full-text search across conversation bodies, titles, and workspaces."""
     q = query.strip()
     if not q:
@@ -335,11 +415,28 @@ def search_fts_ids(query: str, limit: int = 80) -> Optional[set[str]]:
         if not tokens:
             return None
         fts_expr = " AND ".join(f'"{t}"*' for t in tokens)
-        rows = conn.execute(
-            "SELECT DISTINCT conversation_id FROM conversations_fts WHERE conversations_fts MATCH ? LIMIT ?",
-            (fts_expr, limit),
-        ).fetchall()
-        return {r["conversation_id"] for r in rows}
+        found: set[str] = set()
+        try:
+            rows = conn.execute(
+                "SELECT DISTINCT conversation_id FROM conversations_fts WHERE conversations_fts MATCH ? LIMIT ?",
+                (fts_expr, limit),
+            ).fetchall()
+            found.update(r["conversation_id"] for r in rows)
+        except sqlite3.Error:
+            if q.isascii():
+                return None
+        if not q.isascii():
+            # AGY's unicode61 tokenizer keeps a whole CJK run as one token, so MATCH misses
+            # substrings inside it. Fall back to a plain substring scan for non-ASCII queries.
+            like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+            rows = conn.execute(
+                "SELECT DISTINCT conversation_id FROM conversations_fts "
+                "WHERE user_body LIKE ? ESCAPE '\\' OR agent_body LIKE ? ESCAPE '\\' "
+                "OR title LIKE ? ESCAPE '\\' LIMIT ?",
+                (like, like, like, limit),
+            ).fetchall()
+            found.update(r["conversation_id"] for r in rows)
+        return found
     except sqlite3.Error:
         return None
     finally:
@@ -383,9 +480,7 @@ def fetch_sessions(
             FROM conversation_summaries
             WHERE killed = 0
             ORDER BY last_modified_time DESC
-            LIMIT ?
-            """,
-            (limit,),
+            """
         ).fetchall()
     except sqlite3.Error:
         return []
@@ -394,20 +489,15 @@ def fetch_sessions(
 
     norm_filter = os.path.realpath(workspace_filter) if workspace_filter else None
     results: list[SessionInfo] = []
+    holders = presence_lock_holders()
 
+    # Filters run before the limit, so search and workspace scope cover the whole history
     for r in rows:
+        if len(results) >= limit:
+            break
         cid = r["conversation_id"]
-        locked = check_presence_lock(cid)
-        app_dir = str(r["app_data_dir"] or "")
-        # Skip ghost summaries re-hydrated from jetbox_summaries_proto.pb after local files were deleted
-        if (
-            app_dir in ("", "antigravity-cli")
-            and not locked
-            and not (CONVERSATIONS_DIR / f"{cid}.db").exists()
-            and not (BRAIN_DIR / cid).exists()
-        ):
+        if not cid:
             continue
-
         ws = parse_workspace_uri(r["workspace_uris"] or "")
         if norm_filter:
             if not ws:
@@ -430,6 +520,17 @@ def fetch_sessions(
             if not (in_meta or in_fts):
                 continue
 
+        locked = check_presence_lock(cid, holders)
+        app_dir = str(r["app_data_dir"] or "")
+        # Skip ghost summaries re-hydrated from jetbox_summaries_proto.pb after local files were deleted
+        if (
+            app_dir in ("", "antigravity-cli")
+            and not locked
+            and not (CONVERSATIONS_DIR / f"{cid}.db").exists()
+            and not (BRAIN_DIR / cid).exists()
+        ):
+            continue
+
         status_str = str(r["status"] or "")
         not_idle = bool(r["not_fully_idle"])
 
@@ -447,6 +548,7 @@ def fetch_sessions(
                 parent_conversation_id=str(r["parent_conversation_id"] or "") or parent_map.get(cid, ""),
                 agent_name=str(r["agent_name"] or ""),
                 is_externally_locked=locked,
+                lock_pid=(holders or {}).get(cid),
                 waiting_for_user=("WAITING" in status_str),
                 alias=alias,
                 pinned=(cid in pinned_set),
@@ -680,38 +782,7 @@ def delete_sessions(conversation_ids: list[str]) -> tuple[list[str], list[tuple[
     deleted: list[str] = []
     failed: list[tuple[str, str]] = []
 
-    # 1. Remove rows from conversation_summaries.db in a single short WAL-safe transaction
-    if DB_PATH.exists():
-        conn = None
-        try:
-            conn = sqlite3.connect(str(DB_PATH), timeout=5.0)
-            conn.execute("PRAGMA busy_timeout = 5000")
-            with conn:
-                for cid in unique_ids:
-                    conn.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?", (cid,))
-                    try:
-                        conn.execute("DELETE FROM conversations_fts WHERE conversation_id = ?", (cid,))
-                    except sqlite3.Error:
-                        pass
-                    try:
-                        conn.execute(
-                            "DELETE FROM conversation_parents WHERE conversation_id = ? OR parent_id = ?",
-                            (cid, cid),
-                        )
-                    except sqlite3.Error:
-                        pass
-        except sqlite3.Error as exc:
-            for cid in unique_ids:
-                failed.append((cid, f"DB error: {exc}"))
-            return deleted, failed
-        finally:
-            if conn is not None:
-                conn.close()
-
-    # 1b. Strip entries from jetbox_summaries_proto.pb so AGY doesn't re-hydrate them
-    _strip_jetbox_pb(set(unique_ids))
-
-    # 2. Remove per-conversation files & directories on disk
+    # 1. Remove per-conversation files & directories on disk
     for cid in unique_ids:
         errs: list[str] = []
         # conversations/<cid>.db (+ -wal, -shm)
@@ -754,6 +825,38 @@ def delete_sessions(conversation_ids: list[str]) -> tuple[list[str], list[tuple[
             failed.append((cid, "; ".join(errs)))
         else:
             deleted.append(cid)
+
+    # 2. Remove DB rows only for sessions whose files are really gone, so a failed file
+    #    removal never leaves artifacts on disk with no index entry pointing at them.
+    if deleted and DB_PATH.exists():
+        conn = None
+        try:
+            conn = sqlite3.connect(str(DB_PATH), timeout=5.0)
+            conn.execute("PRAGMA busy_timeout = 5000")
+            with conn:
+                for cid in deleted:
+                    conn.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?", (cid,))
+                    try:
+                        conn.execute("DELETE FROM conversations_fts WHERE conversation_id = ?", (cid,))
+                    except sqlite3.Error:
+                        pass
+                    try:
+                        conn.execute(
+                            "DELETE FROM conversation_parents WHERE conversation_id = ? OR parent_id = ?",
+                            (cid, cid),
+                        )
+                    except sqlite3.Error:
+                        pass
+        except sqlite3.Error as exc:
+            # Files are gone, so fetch_sessions hides the leftover rows as ghosts; still report it
+            failed.extend((cid, f"DB error: {exc}") for cid in deleted)
+            deleted = []
+        finally:
+            if conn is not None:
+                conn.close()
+
+    # 2b. Strip entries from jetbox_summaries_proto.pb so AGY doesn't re-hydrate them
+    _strip_jetbox_pb(set(unique_ids) - {cid for cid, _ in failed})
 
     deleted_set = set(deleted)
 

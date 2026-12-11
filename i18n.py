@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
+import locale
 import os
+import sys
 from typing import Optional
 
 SUPPORTED_LANGS = ("en", "zh")
@@ -10,6 +13,8 @@ SUPPORTED_LANGS = ("en", "zh")
 STRINGS: dict[str, dict[str, str]] = {
     "en": {
         "top_hint": "In session: ← (empty input) or Alt+← to return",
+        "top_hint_win_wt": "Windows Terminal tabs: Ctrl+Tab to switch back",
+        "top_hint_win_console": "Windows console mode: Enter focuses window, Alt+Tab to return",
         "scope_all": "All Workspaces",
         "scope_ws": "Workspace: {path}",
         "active_count": "Active: {n}",
@@ -44,17 +49,17 @@ STRINGS: dict[str, dict[str, str]] = {
             "[bold #38bdf8]/[/] Search  "
             "[bold #38bdf8]Tab[/] Scope  "
             "[bold #38bdf8]l[/] 中文  "
-            "[bold #fbbf24]q[/] Quit"
+            "[bold #facc15]q[/] Quit"
         ),
         "quick_chat_placeholder": "Message to start a new session... (Enter)",
         "notify_quick_chat_fail": "Failed to start new session",
         "modal_new_title": "New AGY Session",
         "modal_new_cwd": "Workspace directory (Tab complete, ↓ pick known dir or flags):",
         "modal_new_known_dirs": "Known / pinned workspaces (↑/↓ pick, Enter launch):",
-        "modal_new_no_known_dirs": "[dim](no matching known workspaces)[/]",
+        "modal_new_no_known_dirs": "[#94a3b8](no matching known workspaces)[/]",
         "ws_count_badge": "{n} sessions",
-        "cwd_no_match": "[dim](no matching directories)[/]",
-        "cwd_more_matches": "[dim]+{n} more[/]",
+        "cwd_no_match": "[#94a3b8](no matching directories)[/]",
+        "cwd_more_matches": "[#94a3b8]+{n} more[/]",
         "modal_new_args": "Extra agy flags (optional, e.g. --mode plan):",
         "btn_launch": "Launch",
         "btn_cancel": "Cancel",
@@ -73,21 +78,21 @@ STRINGS: dict[str, dict[str, str]] = {
         "modal_split_left": 'Left pane: "{title}" ({cid})',
         "modal_split_pick": "Select right pane session (↑/↓ + Enter):",
         "btn_open_split": "Open Split",
-        "split_unsplit_opt": "[bold #fbbf24]⊟ Unsplit (move this session back to its own window)[/]",
-        "tag_active": "[#4ade80](active)[/]",
-        "tag_external": "[#c084fc](open externally)[/]",
-        "tag_history": "[dim](history)[/]",
-        "preview_none": "[dim]No session selected[/]",
-        "preview_live_hint": "[#4ade80]● Live tmux session (press Enter to attach)[/]",
+        "split_unsplit_opt": "[bold #facc15]⊟ Unsplit (move this session back to its own window)[/]",
+        "tag_active": "[bold #4ade80](active)[/]",
+        "tag_external": "[#d8b4fe](open externally)[/]",
+        "tag_history": "[#94a3b8](history)[/]",
+        "preview_none": "[#94a3b8]No session selected[/]",
+        "preview_live_hint": "[bold #4ade80]● Live tmux session (press Enter to attach)[/]",
         "preview_empty_screen": "(empty screen)",
         "preview_no_transcript": "(no transcript yet)",
         "preview_no_preview": "(No transcript preview available)",
         "status_waiting": "[bold #fb7185]⚠ WAITING FOR PERMISSION / INPUT[/]",
         "status_running": "[bold #2dd4bf]● RUNNING[/]",
-        "status_background": "[bold #fbbf24]◐ BACKGROUND TASK[/]",
+        "status_background": "[bold #facc15]◐ BACKGROUND TASK[/]",
         "status_active_idle": "[bold #4ade80]● ACTIVE (in background)[/]",
-        "status_external_idle": "[bold #c084fc]◉ OPEN IN ANOTHER TERMINAL[/]",
-        "status_history": "[dim]○ HISTORY[/]",
+        "status_external_idle": "[bold #d8b4fe]◉ OPEN IN ANOTHER TERMINAL[/]",
+        "status_history": "[#cbd5e1]○ HISTORY[/]",
         "lbl_window": "Window:",
         "lbl_dir": "Dir:",
         "lbl_id": "ID:",
@@ -127,20 +132,20 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_deleted_partial": "Deleted {deleted}, failed {failed}: {err}",
         "notify_deleted_one": "Deleted 1 session.",
         "notify_deleted_many": "Deleted {n} sessions.",
-        "confirm_live_warn": " [bold #fbbf24](includes active/running!)[/]",
+        "confirm_live_warn": " [bold #facc15](includes active/running!)[/]",
         "confirm_delete_one": (
             '[bold #fb7185]⚠ Delete "{title}" ({cid})?[/]{warn}  '
-            "[bold #fb7185]\\[d][/] Confirm  [dim]\\[Esc] Cancel[/]"
+            "[bold #fb7185]\\[d][/] Confirm  [#cbd5e1]\\[Esc] Cancel[/]"
         ),
         "confirm_delete_many": (
             "[bold #fb7185]⚠ Delete {n} selected sessions?[/]{warn}  "
-            "[bold #fb7185]\\[d][/] Confirm  [dim]\\[Esc] Cancel[/]"
+            "[bold #fb7185]\\[d][/] Confirm  [#cbd5e1]\\[Esc] Cancel[/]"
         ),
         "confirm_quit": (
-            "[bold #fbbf24]Leave AGY Session Manager (active: {n}):[/]  "
+            "[bold #facc15]Leave AGY Session Manager (active: {n}):[/]  "
             "[bold #4ade80]\\[q][/] Detach (keep running)  "
             "[bold #fb7185]\\[k][/] Stop all & exit  "
-            "[dim]\\[Esc] Cancel[/]"
+            "[#cbd5e1]\\[Esc] Cancel[/]"
         ),
         "rel_s": "{n}s ago",
         "rel_m": "{n}m ago",
@@ -168,12 +173,12 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_delete_ext": "Skipped {n} session(s) in use by another agy process (close them first)",
         "confirm_kill": (
             '[bold #fb7185]⚠ Close the window of "{title}"?[/] (conversation history is kept)  '
-            "[bold #fb7185]\\[k][/] Confirm  [dim]\\[Esc] Cancel[/]"
+            "[bold #fb7185]\\[k][/] Confirm  [#cbd5e1]\\[Esc] Cancel[/]"
         ),
         "notify_lang_switched": "Language switched to English",
         "handover_prompt_footer": "Please continue assisting based on the cross-session context above:",
         "preview_ws_missing": "[bold #fb7185]⚠ Directory does not exist[/]",
-        "preview_ws_pinned": "[bold #fbbf24]★ Pinned workspace[/]",
+        "preview_ws_pinned": "[bold #facc15]★ Pinned workspace[/]",
         "preview_ws_summary": "Active: {active}  ·  Waiting: {waiting}  ·  Total: {total}",
         "preview_ws_actions_title": "Quick Actions",
         "preview_ws_actions_body": (
@@ -192,9 +197,14 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_ws_no_dir_pin": "Cannot pin the (no workspace) group",
         "notify_group_on": "Grouped by workspace directory",
         "notify_group_off": "Switched to flat list view",
+        "preview_live_hint_win": "[bold #4ade80]● Live Windows session (press Enter to focus)[/]",
+        "notify_win_already_open": '"{title}" is already open in a Windows Terminal tab (switch with Ctrl+Tab)',
+        "notify_win_live_msg_unsupported": "Live window messaging requires tmux; close the window or send to history sessions via agy -p",
     },
     "zh": {
         "top_hint": "Session 內：空白輸入按 ← 或 Alt+← 返回",
+        "top_hint_win_wt": "Windows Terminal 分頁模式：按 Ctrl+Tab 切換",
+        "top_hint_win_console": "獨立視窗模式：Enter 聚焦視窗、Alt+Tab 返回",
         "scope_all": "全部 Workspace",
         "scope_ws": "工作目錄：{path}",
         "active_count": "執行中：{n}",
@@ -229,17 +239,17 @@ STRINGS: dict[str, dict[str, str]] = {
             "[bold #38bdf8]/[/] 搜尋  "
             "[bold #38bdf8]Tab[/] 範圍  "
             "[bold #38bdf8]l[/] EN  "
-            "[bold #fbbf24]q[/] 離開"
+            "[bold #facc15]q[/] 離開"
         ),
         "quick_chat_placeholder": "輸入訊息，按 Enter 開啟新對話...",
         "notify_quick_chat_fail": "開啟新對話失敗",
         "modal_new_title": "新增 AGY Session",
         "modal_new_cwd": "Workspace 目錄（Tab 自動補全，↓ 選取常用目錄或參數）：",
         "modal_new_known_dirs": "常用 / 最近工作目錄（↑/↓ 選擇，Enter 啟動）：",
-        "modal_new_no_known_dirs": "[dim]（無符合的已知工作目錄）[/]",
+        "modal_new_no_known_dirs": "[#94a3b8]（無符合的已知工作目錄）[/]",
         "ws_count_badge": "{n} 個",
-        "cwd_no_match": "[dim]（找不到符合的目錄）[/]",
-        "cwd_more_matches": "[dim]另有 {n} 項[/]",
+        "cwd_no_match": "[#94a3b8]（找不到符合的目錄）[/]",
+        "cwd_more_matches": "[#94a3b8]另有 {n} 項[/]",
         "modal_new_args": "額外 agy 參數（選填，例如 --mode plan）：",
         "btn_launch": "啟動",
         "btn_cancel": "取消",
@@ -258,21 +268,21 @@ STRINGS: dict[str, dict[str, str]] = {
         "modal_split_left": '左側視窗："{title}" ({cid})',
         "modal_split_pick": "選擇右側視窗 session (↑/↓ + Enter)：",
         "btn_open_split": "開啟並排",
-        "split_unsplit_opt": "[bold #fbbf24]⊟ 取消並排（將此 session 拆回獨立視窗）[/]",
-        "tag_active": "[#4ade80](執行中)[/]",
-        "tag_external": "[#c084fc](外部開啟)[/]",
-        "tag_history": "[dim](歷史)[/]",
-        "preview_none": "[dim]尚未選取 session[/]",
-        "preview_live_hint": "[#4ade80]● 即時 tmux session（按 Enter 切換進入）[/]",
+        "split_unsplit_opt": "[bold #facc15]⊟ 取消並排（將此 session 拆回獨立視窗）[/]",
+        "tag_active": "[bold #4ade80](執行中)[/]",
+        "tag_external": "[#d8b4fe](外部開啟)[/]",
+        "tag_history": "[#94a3b8](歷史)[/]",
+        "preview_none": "[#94a3b8]尚未選取 session[/]",
+        "preview_live_hint": "[bold #4ade80]● 即時 tmux session（按 Enter 切換進入）[/]",
         "preview_empty_screen": "(空白畫面)",
         "preview_no_transcript": "(尚無對話紀錄)",
         "preview_no_preview": "(無可用預覽內容)",
         "status_waiting": "[bold #fb7185]⚠ 等待權限確認 / 輸入[/]",
         "status_running": "[bold #2dd4bf]● 執行中 (RUNNING)[/]",
-        "status_background": "[bold #fbbf24]◐ 背景任務執行中[/]",
+        "status_background": "[bold #facc15]◐ 背景任務執行中[/]",
         "status_active_idle": "[bold #4ade80]● 背景待命中 (ACTIVE)[/]",
-        "status_external_idle": "[bold #c084fc]◉ 於其他終端開啟中[/]",
-        "status_history": "[dim]○ 歷史紀錄[/]",
+        "status_external_idle": "[bold #d8b4fe]◉ 於其他終端開啟中[/]",
+        "status_history": "[#cbd5e1]○ 歷史紀錄[/]",
         "lbl_window": "視窗：",
         "lbl_dir": "目錄：",
         "lbl_id": "ID：",
@@ -312,20 +322,20 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_deleted_partial": "已刪除 {deleted} 個，失敗 {failed} 個：{err}",
         "notify_deleted_one": "已刪除 1 個 session。",
         "notify_deleted_many": "已刪除 {n} 個 sessions。",
-        "confirm_live_warn": " [bold #fbbf24]（包含執行中項目！）[/]",
+        "confirm_live_warn": " [bold #facc15]（包含執行中項目！）[/]",
         "confirm_delete_one": (
             '[bold #fb7185]⚠ 確定刪除 "{title}" ({cid})？[/]{warn}  '
-            "[bold #fb7185]\\[d][/] 確認刪除  [dim]\\[Esc] 取消[/]"
+            "[bold #fb7185]\\[d][/] 確認刪除  [#cbd5e1]\\[Esc] 取消[/]"
         ),
         "confirm_delete_many": (
             "[bold #fb7185]⚠ 確定刪除已選的 {n} 個 sessions？[/]{warn}  "
-            "[bold #fb7185]\\[d][/] 確認刪除  [dim]\\[Esc] 取消[/]"
+            "[bold #fb7185]\\[d][/] 確認刪除  [#cbd5e1]\\[Esc] 取消[/]"
         ),
         "confirm_quit": (
-            "[bold #fbbf24]離開 AGY Session Manager（背景執行中：{n}）：[/]  "
+            "[bold #facc15]離開 AGY Session Manager（背景執行中：{n}）：[/]  "
             "[bold #4ade80]\\[q][/] 保持背景執行 (detach)  "
             "[bold #fb7185]\\[k][/] 全部關閉並離開  "
-            "[dim]\\[Esc] 取消[/]"
+            "[#cbd5e1]\\[Esc] 取消[/]"
         ),
         "rel_s": "{n} 秒前",
         "rel_m": "{n} 分鐘前",
@@ -353,12 +363,12 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_delete_ext": "略過 {n} 個正被其他 agy 行程使用的 session（請先關閉）",
         "confirm_kill": (
             '[bold #fb7185]⚠ 確定關閉 "{title}" 的視窗？[/]（保留對話紀錄）  '
-            "[bold #fb7185]\\[k][/] 確認關閉  [dim]\\[Esc] 取消[/]"
+            "[bold #fb7185]\\[k][/] 確認關閉  [#cbd5e1]\\[Esc] 取消[/]"
         ),
         "notify_lang_switched": "已切換語言為繁體中文",
         "handover_prompt_footer": "請根據以上來自另一個 session 的上下文繼續協助：",
         "preview_ws_missing": "[bold #fb7185]⚠ 目錄已不存在[/]",
-        "preview_ws_pinned": "[bold #fbbf24]★ 已釘選工作目錄[/]",
+        "preview_ws_pinned": "[bold #facc15]★ 已釘選工作目錄[/]",
         "preview_ws_summary": "執行中：{active}  ·  待確認：{waiting}  ·  共 {total} 個",
         "preview_ws_actions_title": "快速操作",
         "preview_ws_actions_body": (
@@ -377,6 +387,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_ws_no_dir_pin": "無法釘選「無工作目錄」群組",
         "notify_group_on": "已切換為工作目錄分組檢視",
         "notify_group_off": "已切換為一般列表檢視",
+        "preview_live_hint_win": "[bold #4ade80]● Windows 執行中視窗（按 Enter 聚焦）[/]",
+        "notify_win_already_open": '"{title}" 已在 Windows Terminal 分頁中開啟（請按 Ctrl+Tab 切換）',
+        "notify_win_live_msg_unsupported": "對開啟中的互動視窗直接傳訊需要 tmux；請先關閉該視窗或對歷史 session 使用背景 agy -p 傳訊",
     },
 }
 
@@ -416,6 +429,24 @@ def detect_system_lang() -> str:
         if val.startswith("zh"):
             return "zh"
         return "en"
+
+    if sys.platform == "win32":
+        try:
+            lang_id = ctypes.windll.kernel32.GetUserDefaultUILanguage()
+            # Primary language ID 0x04 = LANG_CHINESE (zh-TW=0x0404, zh-CN=0x0804, zh-HK=0x0C04, ...)
+            if (int(lang_id) & 0x3FF) == 0x04:
+                return "zh"
+            if lang_id:
+                return "en"
+        except Exception:
+            pass
+
+    try:
+        loc = locale.getlocale()[0] or ""
+        if loc.lower().startswith(("zh", "chinese")):
+            return "zh"
+    except Exception:
+        pass
 
     return "en"
 

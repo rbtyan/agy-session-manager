@@ -34,8 +34,9 @@ An interactive terminal Session Manager for **Google Antigravity CLI (`agy`)**, 
 ## Requirements
 
 - **Google Antigravity CLI (`agy`)** installed and in `$PATH`
-- **tmux** (`>= 3.2` recommended)
 - **Python 3.10+** (with `venv`)
+- **Linux / macOS**: **tmux** (`>= 3.2` recommended)
+- **Windows (native)**: No `tmux` or WSL required. **Windows Terminal** (`wt.exe`) is used automatically for tabs & side-by-side split panes when running inside Windows Terminal; otherwise dedicated Windows console windows are used (with instant focus switching & side-by-side tiling).
 
 ---
 
@@ -58,6 +59,20 @@ Ensure `~/.local/bin` is in your `$PATH`:
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 ```
+
+### Windows (PowerShell)
+
+```powershell
+git clone https://github.com/rbtyan/agy-session-manager.git "$env:USERPROFILE\.local\share\agy-session-manager"
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\agy-session-manager\install.ps1"
+```
+
+`install.ps1` automatically:
+1. Checks Python 3.10+, `agy`, and Windows Terminal (`wt.exe`)
+2. Creates an isolated `.venv` and installs `textual`
+3. Creates `agym.cmd` in `%USERPROFILE%\.local\bin` and adds it to your User `PATH`
+
+> **Note on Windows**: Native Windows uses Windows Terminal tabs / split panes (or standalone console windows) instead of `tmux`. Returning to the manager uses `Ctrl+Tab` (Windows Terminal) or `Alt+Tab` (console windows). Live pane text capture and injecting text (`m`/`c`) directly into an already-open interactive window require `tmux`; sending messages/handovers to history sessions via background `agy --print` works natively on Windows.
 
 ### Update
 
@@ -96,6 +111,7 @@ rm -rf ~/.local/share/agy-session-manager
 | Variable | Description |
 | :--- | :--- |
 | `AGYM_LANG=en\|zh` | Override auto-detected UI language (`en` or `zh`) |
+| `AGYM_WIN_TERMINAL=auto\|wt\|console` | Windows only: force Windows Terminal tabs (`wt`), standalone console windows (`console`), or auto-detect (`auto`, default) |
 
 ### Keyboard Shortcuts
 
@@ -137,16 +153,19 @@ rm -rf ~/.local/share/agy-session-manager
 
 ```text
 agy-session-manager/
-├── agym             # Launcher script (creates/attaches tmux -L agym)
+├── agym             # Linux/macOS launcher script (creates/attaches tmux -L agym)
+├── agym_cli.py      # Cross-platform Python CLI entrypoint (primary launcher on Windows)
 ├── tmux.conf        # Isolated tmux config (no status bar, mouse scroll, return bindings)
 ├── double_left.sh   # Empty-input Left key detection script
 ├── tui.py           # Textual two-pane TUI & animation scheduler
 ├── i18n.py          # English / Traditional Chinese localization & locale auto-detection
 ├── data.py          # Read-only SQLite / FTS5 / presence lock / transcript / tree & cleanup
-├── tmux_ctrl.py     # tmux pane/window controller, split view & prompt detection
-├── install.sh       # Cross-host one-click installer
+├── tmux_ctrl.py     # Session backend controller (tmux on POSIX, delegates to win_ctrl on Windows)
+├── win_ctrl.py      # Native Windows backend (Windows Terminal tabs/splits & console windows)
+├── install.sh       # Linux/macOS one-click installer
+├── install.ps1      # Native Windows PowerShell installer
 ├── requirements.txt # Python dependencies (textual)
-└── tests/           # Data-layer unit tests
+└── tests/           # Data-layer & headless TUI unit tests
 ```
 
 - **Read-only browsing (`mode=ro`)** for `~/.gemini/antigravity-cli/conversation_summaries.db` to avoid lock contention.

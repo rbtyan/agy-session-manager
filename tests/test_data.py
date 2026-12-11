@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import fcntl
+import json
 import os
 import sqlite3
 import sys
@@ -10,6 +10,12 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -73,7 +79,7 @@ class DataTestCase(unittest.TestCase):
         conn.execute(
             "INSERT INTO conversation_summaries (conversation_id, title, last_modified_time, workspace_uris, status)"
             " VALUES (?,?,?,?,?)",
-            (cid, title, ts, f'["file://{ws}"]', status),
+            (cid, title, ts, json.dumps([f"file://{ws}"]), status),
         )
         if body:
             conn.execute(
@@ -187,15 +193,20 @@ class DeleteTests(DataTestCase):
         self.assertEqual(conn.execute("SELECT count(*) FROM conversations_fts").fetchone()[0], 0)
         conn.close()
 
-    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
+    @unittest.skipIf(os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0, "root ignores directory permissions")
     def test_failed_file_removal_keeps_index_row(self) -> None:
         self.add("stuck")
         (data.BRAIN_DIR / "stuck" / "f").write_text("x")
-        os.chmod(data.BRAIN_DIR / "stuck", 0o500)
-        try:
-            deleted, failed = data.delete_sessions(["stuck"])
-        finally:
-            os.chmod(data.BRAIN_DIR / "stuck", 0o700)
+        if os.name == "nt":
+            # Windows ignores chmod 0500 on directories; simulate a locked file error directly
+            with mock.patch("shutil.rmtree", side_effect=PermissionError("locked")):
+                deleted, failed = data.delete_sessions(["stuck"])
+        else:
+            os.chmod(data.BRAIN_DIR / "stuck", 0o500)
+            try:
+                deleted, failed = data.delete_sessions(["stuck"])
+            finally:
+                os.chmod(data.BRAIN_DIR / "stuck", 0o700)
         self.assertEqual(deleted, [])
         self.assertEqual([cid for cid, _ in failed], ["stuck"])
         conn = sqlite3.connect(data.DB_PATH)
@@ -217,14 +228,19 @@ class WorkspaceGroupingTests(DataTestCase):
     def test_normalize_workspace_path(self) -> None:
         real_dir = Path(self._tmp.name) / "real_proj"
         real_dir.mkdir()
-        link_dir = Path(self._tmp.name) / "link_proj"
-        link_dir.symlink_to(real_dir)
-
-        expected = os.path.realpath(str(real_dir))
+        expected = data.normalize_workspace_path(str(real_dir))
+        self.assertEqual(data.normalize_workspace_path(str(real_dir) + os.sep), expected)
         self.assertEqual(data.normalize_workspace_path(str(real_dir) + "/"), expected)
-        self.assertEqual(data.normalize_workspace_path(str(link_dir)), expected)
+        link_dir = Path(self._tmp.name) / "link_proj"
+        try:
+            link_dir.symlink_to(real_dir)
+        except OSError:
+            # Windows without Developer Mode / admin privileges cannot create symlinks
+            pass
+        else:
+            self.assertEqual(data.normalize_workspace_path(str(link_dir)), expected)
         self.assertEqual(data.normalize_workspace_path(""), "")
-        self.assertEqual(data.normalize_workspace_path("/no/such/dir/"), "/no/such/dir")
+        self.assertEqual(data.normalize_workspace_path("/no/such/dir/"), os.path.normpath("/no/such/dir"))
 
     def test_meta_workspace_preferences(self) -> None:
         self.assertTrue(data.get_group_by_workspace())

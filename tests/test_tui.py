@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import sys
@@ -87,7 +88,7 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
             "INSERT INTO conversation_summaries "
             "(conversation_id, title, last_modified_time, workspace_uris, status, parent_conversation_id) "
             "VALUES (?,?,?,?,?,?)",
-            (cid, title, ts, f'["file://{ws}"]', status, parent),
+            (cid, title, ts, json.dumps([f"file://{ws}"]), status, parent),
         )
         conn.commit()
         conn.close()

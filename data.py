@@ -5,18 +5,24 @@ Browsing is strictly read-only (SQLite `mode=ro`); only rename and delete write 
 
 from __future__ import annotations
 
+import ctypes
 import dataclasses
 import datetime
-import fcntl
 import json
 import os
 import re
 import shutil
 import sqlite3
+import sys
 import time
 import urllib.parse
 from pathlib import Path
 from typing import Optional
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
 
 AGY_DIR = Path.home() / ".gemini" / "antigravity-cli"
 DB_PATH = AGY_DIR / "conversation_summaries.db"
@@ -101,7 +107,18 @@ def parse_workspace_uri(raw: str) -> str:
         if isinstance(items, list) and items:
             uri = str(items[0])
             if uri.startswith("file://"):
-                return urllib.parse.unquote(uri[len("file://") :])
+                rest = urllib.parse.unquote(uri[len("file://") :])
+                if rest.lower().startswith("localhost/"):
+                    rest = rest[len("localhost") :]
+                if re.match(r"^/[A-Za-z]:(?:[\\/]|$)", rest):
+                    rest = rest[1:]
+                    return _normalize_win_drive(os.path.normpath(rest)) if os.name == "nt" else rest
+                if os.name == "nt":
+                    if re.match(r"^[A-Za-z]:(?:[\\/]|$)", rest):
+                        return _normalize_win_drive(os.path.normpath(rest))
+                    if rest and not rest.startswith("/") and "/" in rest:
+                        return os.path.normpath("\\\\" + rest.lstrip("/"))
+                return rest
             return uri
     except Exception:
         pass
@@ -149,6 +166,12 @@ def format_relative_time(ts: float) -> str:
     return i18n.t("rel_y", n=diff // (86400 * 365))
 
 
+def _normalize_win_drive(p: str) -> str:
+    if os.name == "nt" and len(p) >= 2 and p[1] == ":" and p[0].isalpha():
+        return p[0].upper() + p[1:]
+    return p
+
+
 def normalize_workspace_path(path: str) -> str:
     """Normalize a workspace path for consistent grouping and comparison."""
     raw = (path or "").strip()
@@ -157,26 +180,36 @@ def normalize_workspace_path(path: str) -> str:
     expanded = os.path.expanduser(raw)
     try:
         if os.path.exists(expanded):
-            return os.path.realpath(expanded)
+            return _normalize_win_drive(os.path.realpath(expanded))
     except OSError:
         pass
-    return os.path.normpath(expanded)
+    return _normalize_win_drive(os.path.normpath(expanded))
 
 
 def shorten_path(path: str, max_len: int = 36) -> str:
     if not path:
         return "(no workspace)"
     home = str(Path.home())
-    if path.startswith(home):
+    sep = "\\" if (os.name == "nt" and "\\" in path) or ("\\" in path and "/" not in path) else "/"
+    matched_home = False
+    if os.name == "nt":
+        p_cmp = path.replace("/", "\\").lower()
+        h_cmp = home.replace("/", "\\").lower()
+        if p_cmp == h_cmp or p_cmp.startswith(h_cmp + "\\"):
+            matched_home = True
+    else:
+        if path == home or path.startswith(home + "/"):
+            matched_home = True
+    if matched_home:
         path = "~" + path[len(home) :]
     if len(path) <= max_len:
         return path
-    parts = path.split("/")
+    parts = re.split(r"[\\/]", path)
     if len(parts) <= 3:
         return "..." + path[-(max_len - 3) :]
-    tail = "/".join(parts[-2:])
+    tail = sep.join(parts[-2:])
     if len(tail) + 4 <= max_len:
-        return f"{parts[0]}/.../{tail}"
+        return f"{parts[0]}{sep}...{sep}{tail}"
     return "..." + path[-(max_len - 3) :]
 
 
@@ -416,8 +449,64 @@ def presence_lock_holders() -> Optional[dict[str, int]]:
     return holders
 
 
+def _win_parent_pid_map() -> dict[int, int]:
+    """Snapshot PID -> parent PID on Windows using Toolhelp32."""
+    if sys.platform != "win32":
+        return {}
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    class PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", ctypes.c_uint32),
+            ("cntUsage", ctypes.c_uint32),
+            ("th32ProcessID", ctypes.c_uint32),
+            ("th32DefaultHeapID", ctypes.c_size_t),
+            ("th32ModuleID", ctypes.c_uint32),
+            ("cntThreads", ctypes.c_uint32),
+            ("th32ParentProcessID", ctypes.c_uint32),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", ctypes.c_uint32),
+            ("szExeFile", ctypes.c_wchar * 260),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snap == INVALID_HANDLE_VALUE or not snap:
+        return {}
+    ppid_map: dict[int, int] = {}
+    try:
+        entry = PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+        if kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            while True:
+                ppid_map[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+                if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                    break
+    finally:
+        kernel32.CloseHandle(snap)
+    return ppid_map
+
+
 def pid_is_descendant(pid: int, ancestor: int, max_depth: int = 32) -> bool:
-    """Return True if `pid` is `ancestor` or one of its descendants (Linux /proc only)."""
+    """Return True if `pid` is `ancestor` or one of its descendants."""
+    if pid == ancestor:
+        return True
+    if sys.platform == "win32":
+        ppid_map = _win_parent_pid_map()
+        cur = pid
+        seen: set[int] = set()
+        for _ in range(max_depth):
+            if cur == ancestor:
+                return True
+            if cur <= 0 or cur in seen:
+                return False
+            seen.add(cur)
+            nxt = ppid_map.get(cur)
+            if nxt is None or nxt == cur:
+                return False
+            cur = nxt
+        return False
     cur = pid
     for _ in range(max_depth):
         if cur == ancestor:
@@ -434,16 +523,80 @@ def pid_is_descendant(pid: int, ancestor: int, max_depth: int = 32) -> bool:
     return False
 
 
+def _check_windows_file_lock(lock_file: Path) -> bool:
+    """Non-blocking probe for an active lock on `lock_file` on Windows."""
+    if sys.platform != "win32":
+        return False
+    GENERIC_READ = 0x80000000
+    GENERIC_WRITE = 0x40000000
+    FILE_SHARE_READ = 0x00000001
+    FILE_SHARE_WRITE = 0x00000002
+    FILE_SHARE_DELETE = 0x00000004
+    OPEN_EXISTING = 3
+    FILE_ATTRIBUTE_NORMAL = 0x80
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    ERROR_SHARING_VIOLATION = 32
+    ERROR_LOCK_VIOLATION = 33
+    LOCKFILE_FAIL_IMMEDIATELY = 0x00000001
+    LOCKFILE_EXCLUSIVE_LOCK = 0x00000002
+
+    class OVERLAPPED(ctypes.Structure):
+        _fields_ = [
+            ("Internal", ctypes.c_size_t),
+            ("InternalHigh", ctypes.c_size_t),
+            ("Offset", ctypes.c_uint32),
+            ("OffsetHigh", ctypes.c_uint32),
+            ("hEvent", ctypes.c_void_p),
+        ]
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    handle = kernel32.CreateFileW(
+        str(lock_file),
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        None,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        None,
+    )
+    if handle == INVALID_HANDLE_VALUE or not handle:
+        err = ctypes.get_last_error()
+        return err in (ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION)
+
+    ov = OVERLAPPED()
+    try:
+        ok = kernel32.LockFileEx(
+            ctypes.c_void_p(handle),
+            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+            0,
+            1,
+            0,
+            ctypes.byref(ov),
+        )
+        if not ok:
+            err = ctypes.get_last_error()
+            return err in (ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION)
+        kernel32.UnlockFileEx(ctypes.c_void_p(handle), 0, 1, 0, ctypes.byref(ov))
+        return False
+    finally:
+        kernel32.CloseHandle(ctypes.c_void_p(handle))
+
+
 def check_presence_lock(conversation_id: str, holders: Optional[dict[str, int]] = None) -> bool:
     """Return True if another process holds a lock on presence/<id>.lock."""
     if holders is None:
         holders = presence_lock_holders()
     if holders is not None:
         return conversation_id in holders
-    # Fallback without /proc/locks: probe with a non-blocking flock
     lock_file = PRESENCE_DIR / f"{conversation_id}.lock"
     if not lock_file.exists():
         return False
+    if sys.platform == "win32":
+        return _check_windows_file_lock(lock_file)
+    if fcntl is None:
+        return False
+    # Fallback without /proc/locks: probe with a non-blocking flock
     fd = None
     try:
         fd = os.open(str(lock_file), os.O_RDONLY)
@@ -467,7 +620,7 @@ def _connect_ro() -> Optional[sqlite3.Connection]:
     if not DB_PATH.exists():
         return None
     try:
-        uri = f"file:{DB_PATH}?mode=ro"
+        uri = f"{Path(DB_PATH).resolve().as_uri()}?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=1.0)
         conn.row_factory = sqlite3.Row
         return conn
@@ -561,7 +714,7 @@ def fetch_sessions(
     finally:
         conn.close()
 
-    norm_filter = os.path.realpath(workspace_filter) if workspace_filter else None
+    norm_filter = os.path.normcase(normalize_workspace_path(workspace_filter)) if workspace_filter else None
     results: list[SessionInfo] = []
     holders = presence_lock_holders()
 
@@ -577,7 +730,7 @@ def fetch_sessions(
             if not ws:
                 continue
             try:
-                if os.path.realpath(ws) != norm_filter:
+                if os.path.normcase(normalize_workspace_path(ws)) != norm_filter:
                     continue
             except OSError:
                 if ws != workspace_filter:

@@ -27,26 +27,68 @@ SPINNER_RUNNING = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇"
 SPINNER_BG = ["◐", "◓", "◑", "◒"]
 
 
+def _path_sep_for(raw: str) -> str:
+    if os.name == "nt":
+        if "/" in raw and "\\" not in raw:
+            return "/"
+        return "\\"
+    return "/"
+
+
+def _common_dir_prefix(names: list[str]) -> str:
+    if not names:
+        return ""
+    if os.name != "nt":
+        return os.path.commonprefix(names)
+    lows = [n.lower() for n in names]
+    cp = os.path.commonprefix(lows)
+    return names[0][: len(cp)]
+
+
 def list_dir_completions(raw: str, base_dir: str = "") -> tuple[str, str, list[str]]:
     """Return (display_parent, name_prefix, sorted_matching_dirs) for path Tab completion."""
+    sep = _path_sep_for(raw)
     if raw == "":
         anchor = Path(base_dir) if (base_dir and Path(base_dir).is_dir()) else Path.home()
         anchor_str = str(anchor)
-        display_parent = "/" if anchor_str == "/" else anchor_str.rstrip("/") + "/"
+        if anchor_str in ("/", "\\") or (os.name == "nt" and len(anchor_str) == 3 and anchor_str[1:3] in (":\\", ":/")):
+            display_parent = anchor_str
+        else:
+            display_parent = anchor_str.rstrip("/\\") + sep
         search_dir = anchor
         name_prefix = ""
     elif raw == "~":
         return ("", "~", ["~"])
-    elif raw.startswith("~/"):
+    elif raw.startswith(("~/", "~\\")):
         rel = raw[2:]
-        if "/" in rel:
-            sub_parent, name_prefix = rel.rsplit("/", 1)
+        last_sep = max(rel.rfind("/"), rel.rfind("\\"))
+        if last_sep >= 0:
+            sub_parent = rel[:last_sep]
+            name_prefix = rel[last_sep + 1 :]
             search_dir = Path.home() / sub_parent
-            display_parent = f"~/{sub_parent}/"
+            display_parent = f"~{sep}{sub_parent}{sep}"
         else:
             name_prefix = rel
             search_dir = Path.home()
-            display_parent = "~/"
+            display_parent = f"~{sep}"
+    elif os.name == "nt" and len(raw) >= 2 and raw[1] == ":" and raw[0].isalpha():
+        drive = raw[:2]
+        rest = raw[2:]
+        if not rest or rest in ("\\", "/"):
+            search_dir = Path(f"{drive}\\")
+            display_parent = f"{drive}{sep}"
+            name_prefix = ""
+        else:
+            last_sep = max(raw.rfind("\\"), raw.rfind("/"))
+            if last_sep <= 2:
+                search_dir = Path(f"{drive}\\")
+                display_parent = f"{drive}{sep}"
+                name_prefix = rest.lstrip("\\/")
+            else:
+                parent_part = raw[:last_sep]
+                name_prefix = raw[last_sep + 1 :]
+                search_dir = Path(parent_part)
+                display_parent = f"{parent_part}{sep}"
     elif raw.startswith("/"):
         if raw == "/":
             search_dir = Path("/")
@@ -58,16 +100,19 @@ def list_dir_completions(raw: str, base_dir: str = "") -> tuple[str, str, list[s
             display_parent = f"{parent_part}/"
     else:
         anchor = Path(base_dir) if (base_dir and Path(base_dir).is_dir()) else Path.cwd()
-        if "/" in raw:
-            parent_part, name_prefix = raw.rsplit("/", 1)
+        last_sep = max(raw.rfind("/"), raw.rfind("\\"))
+        if last_sep >= 0:
+            parent_part = raw[:last_sep]
+            name_prefix = raw[last_sep + 1 :]
             search_dir = anchor / parent_part
-            display_parent = f"{parent_part}/"
+            display_parent = f"{parent_part}{sep}"
         else:
             name_prefix = raw
             search_dir = anchor
             display_parent = ""
 
     matches: list[str] = []
+    prefix_cmp = name_prefix.lower() if os.name == "nt" else name_prefix
     try:
         with os.scandir(search_dir) as entries:
             for entry in entries:
@@ -79,7 +124,8 @@ def list_dir_completions(raw: str, base_dir: str = "") -> tuple[str, str, list[s
                 name = entry.name
                 if name.startswith(".") and not name_prefix.startswith("."):
                     continue
-                if name.startswith(name_prefix):
+                name_cmp = name.lower() if os.name == "nt" else name
+                if name_cmp.startswith(prefix_cmp):
                     matches.append(name)
     except OSError:
         return (display_parent, name_prefix, [])
@@ -101,13 +147,14 @@ def _format_completion_hint(matches: list[str], active_idx: int) -> str:
         end = start + max_show
     parts: list[str] = []
     if start > 0:
-        parts.append("[dim]…[/]")
+        parts.append("[#94a3b8]…[/]")
+    trail = os.sep
     for i in range(start, end):
-        label = escape(matches[i] + "/")
+        label = escape(matches[i] + trail)
         if i == active_idx:
-            parts.append(f"[bold #09090b on #38bdf8] {label} [/]")
+            parts.append(f"[bold #0f172a on #38bdf8] {label} [/]")
         else:
-            parts.append(f"[#a1a1aa]{label}[/]")
+            parts.append(f"[#e2e8f0]{label}[/]")
     remaining = total - end
     if remaining > 0:
         parts.append(t("cwd_more_matches", n=remaining))
@@ -118,26 +165,32 @@ class DirectorySuggester(Suggester):
     """Inline ghost-text directory suggester for PathInput."""
 
     def __init__(self, base_dir: str = "") -> None:
-        super().__init__(use_cache=False, case_sensitive=True)
+        super().__init__(use_cache=False, case_sensitive=(os.name != "nt"))
         self.base_dir = base_dir
 
     async def get_suggestion(self, value: str) -> Optional[str]:
         if not value:
             return None
+        sep = _path_sep_for(value)
         if value == "~":
-            return "~/"
+            return f"~{sep}"
         display_parent, name_prefix, matches = list_dir_completions(value, self.base_dir)
         if not matches:
             return None
         if len(matches) == 1:
-            candidate = f"{display_parent}{matches[0]}/"
+            candidate = f"{display_parent}{matches[0]}{sep}"
         else:
-            common = os.path.commonprefix(matches)
+            common = _common_dir_prefix(matches)
             if len(common) > len(name_prefix):
                 candidate = f"{display_parent}{common}"
             else:
-                candidate = f"{display_parent}{matches[0]}/"
-        if candidate.startswith(value) and candidate != value:
+                candidate = f"{display_parent}{matches[0]}{sep}"
+        starts = (
+            candidate.lower().startswith(value.lower())
+            if os.name == "nt"
+            else candidate.startswith(value)
+        )
+        if starts and candidate != value:
             return candidate
         return None
 
@@ -163,6 +216,7 @@ class PathInput(Input):
     def complete_path(self, reverse: bool = False) -> tuple[bool, Optional[str]]:
         """Perform Tab directory completion. Returns (changed_or_handled, hint_markup_or_None)."""
         cur = self.value
+        sep = _path_sep_for(cur)
         if (
             self._cycle_matches
             and self._last_completed_value is not None
@@ -173,7 +227,8 @@ class PathInput(Input):
                 self._cycle_index = len(self._cycle_matches) - 1 if reverse else 0
             else:
                 self._cycle_index = (self._cycle_index + step) % len(self._cycle_matches)
-            chosen = f"{self._cycle_parent}{self._cycle_matches[self._cycle_index]}/"
+            csep = _path_sep_for(self._cycle_parent)
+            chosen = f"{self._cycle_parent}{self._cycle_matches[self._cycle_index]}{csep}"
             self._apply_value(chosen)
             return True, _format_completion_hint(self._cycle_matches, self._cycle_index)
 
@@ -184,11 +239,11 @@ class PathInput(Input):
 
         if len(matches) == 1:
             self.reset_completion_state()
-            completed = f"{display_parent}{matches[0]}/"
+            completed = f"{display_parent}{matches[0]}{sep}"
             self._apply_value(completed)
             return True, None
 
-        common = os.path.commonprefix(matches)
+        common = _common_dir_prefix(matches)
         self._cycle_parent = display_parent
         self._cycle_matches = matches
         if len(common) > len(name_prefix):
@@ -198,7 +253,7 @@ class PathInput(Input):
             return True, _format_completion_hint(matches, -1)
 
         self._cycle_index = len(matches) - 1 if reverse else 0
-        completed = f"{display_parent}{matches[self._cycle_index]}/"
+        completed = f"{display_parent}{matches[self._cycle_index]}{sep}"
         self._apply_value(completed)
         return True, _format_completion_hint(matches, self._cycle_index)
 
@@ -222,11 +277,11 @@ def _split_workspace_label(norm_path: str) -> tuple[str, str]:
     """Return (folder_display_name, shortened_parent_path) for compact workspace rows."""
     if not norm_path:
         return (t("ws_no_workspace"), "")
-    home = str(Path.home())
-    if norm_path == home:
+    home = data.normalize_workspace_path(str(Path.home()))
+    if os.path.normcase(norm_path) == os.path.normcase(home):
         return ("~", "")
-    if norm_path == "/":
-        return ("/", "")
+    if norm_path in ("/", "\\"):
+        return (norm_path, "")
     p = Path(norm_path)
     name = p.name or norm_path
     parent_str = str(p.parent)
@@ -246,11 +301,11 @@ class KnownWorkspaceItem(ListItem):
             self._text = empty_label
         else:
             name, parent_short = _split_workspace_label(summary.norm_path)
-            pin = "[bold #fbbf24]★ [/]" if summary.pinned else ""
+            pin = "[bold #facc15]★ [/]" if summary.pinned else ""
             cur = "[bold #4ade80]● [/]" if summary.is_current else ""
-            name_style = "bold #fbbf24" if summary.pinned else "bold #7dd3fc"
-            parent_bit = f" [dim #71717a]{escape(parent_short)}[/]" if parent_short else ""
-            cnt_bit = f" [dim]· {t('ws_count_badge', n=summary.session_count)}[/]" if summary.session_count else ""
+            name_style = "bold #facc15" if summary.pinned else "bold #7dd3fc"
+            parent_bit = f" [#94a3b8]{escape(parent_short)}[/]" if parent_short else ""
+            cnt_bit = f" [#cbd5e1]· {t('ws_count_badge', n=summary.session_count)}[/]" if summary.session_count else ""
             self._text = f"{cur}{pin}[{name_style}]{escape(name)}[/]{parent_bit}{cnt_bit}"
 
     def compose(self) -> ComposeResult:
@@ -281,7 +336,7 @@ class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
                 value=self.default_cwd,
                 base_dir=self.default_cwd,
                 id="cwd-input",
-                placeholder="/path/to/workspace",
+                placeholder=(r"C:\path\to\workspace" if os.name == "nt" else "/path/to/workspace"),
                 select_on_focus=False,
             )
             yield Static("", id="cwd-completions", markup=True)
@@ -563,7 +618,7 @@ class HandoverTargetItem(ListItem):
         else:
             tag = t("tag_history")
         ws = escape(data.shorten_path(session.workspace_path, 26))
-        self._text = f"[bold]{escape(session.display_title)}[/] {tag} [dim]· {ws}[/]"
+        self._text = f"[bold #ffffff]{escape(session.display_title)}[/] {tag} [#94a3b8]· {ws}[/]"
 
     def compose(self) -> ComposeResult:
         yield Static(self._text, markup=True)
@@ -688,7 +743,7 @@ class SplitTargetModal(ModalScreen[Optional[str]]):
             items.append(
                 SplitOptionItem(
                     s.conversation_id,
-                    f"[bold]{escape(s.display_title)}[/] {tag} [dim]· {ws}[/]",
+                    f"[bold #ffffff]{escape(s.display_title)}[/] {tag} [#94a3b8]· {ws}[/]",
                 )
             )
         with Container(id="split-modal-box"):
@@ -804,7 +859,7 @@ class SessionListItem(ListItem):
 
     def render_row(self, frame: int) -> None:
         if self.section_header is not None:
-            self._label.update(f"[bold #a1a1aa]{escape(self.section_header)}[/]")
+            self._label.update(f"[bold #cbd5e1]{escape(self.section_header)}[/]")
             return
 
         if self.workspace_group is not None:
@@ -813,35 +868,35 @@ class SessionListItem(ListItem):
             if self.group_sel_state == "all":
                 chk = "[bold #fb7185]\\[✓][/] "
             elif self.group_sel_state == "partial":
-                chk = "[bold #fbbf24]\\[~][/] "
+                chk = "[bold #facc15]\\[~][/] "
             else:
                 chk = ""
-            pin = "[bold #fbbf24]★ [/]" if g.pinned else ""
+            pin = "[bold #facc15]★ [/]" if g.pinned else ""
             name, parent_short = _split_workspace_label(g.norm_path)
             if not g.norm_path:
-                name_part = f"[bold #a1a1aa]{escape(name)}[/]"
+                name_part = f"[bold #cbd5e1]{escape(name)}[/]"
             elif not g.exists:
-                name_part = f"[bold #fb7185]{escape(name)}[/] [dim #fb7185]{escape(t('ws_missing_tag'))}[/]"
+                name_part = f"[bold #fb7185]{escape(name)}[/] [#fda4af]{escape(t('ws_missing_tag'))}[/]"
             elif g.pinned:
-                name_part = f"[bold #fbbf24]{escape(name)}[/]"
+                name_part = f"[bold #facc15]{escape(name)}[/]"
             else:
                 name_part = f"[bold #7dd3fc]{escape(name)}[/]"
 
             badges: list[str] = []
             if g.waiting_count > 0:
                 blink = (frame // 4) % 2 == 0
-                w_style = "bold #fb7185 on #3f1622" if blink else "bold #fbbf24"
+                w_style = "bold #ffffff on #be123c" if blink else "bold #facc15"
                 badges.append(f"[{w_style}]⚠{g.waiting_count}[/]")
             if g.running_count > 0:
                 spin = SPINNER_RUNNING[frame % len(SPINNER_RUNNING)]
                 badges.append(f"[bold #2dd4bf]{spin}{g.running_count}[/]")
             idle_active = max(0, g.active_count - g.waiting_count - g.running_count)
             if idle_active > 0:
-                badges.append(f"[#4ade80]●{idle_active}[/]")
-            badges.append(f"[dim]({g.total_count})[/]")
+                badges.append(f"[bold #4ade80]●{idle_active}[/]")
+            badges.append(f"[#cbd5e1]({g.total_count})[/]")
             badge_str = " ".join(badges)
-            parent_bit = f"  [dim #71717a]{escape(parent_short)}[/]" if parent_short else ""
-            self._label.update(f"{chk}[bold #71717a]{arrow}[/] {pin}{name_part}  {badge_str}{parent_bit}")
+            parent_bit = f"  [#94a3b8]{escape(parent_short)}[/]" if parent_short else ""
+            self._label.update(f"{chk}[bold #cbd5e1]{arrow}[/] {pin}{name_part}  {badge_str}{parent_bit}")
             return
 
         indent = "  " if self.in_workspace_group else ""
@@ -851,21 +906,21 @@ class SessionListItem(ListItem):
             title = escape(w.title or w.window_name)
             if w.waiting_for_user:
                 blink = (frame // 4) % 2 == 0
-                icon = "[bold #fb7185 on #3f1622]⚠[/]" if blink else "[bold #fbbf24]⚠[/]"
+                icon = "[bold #ffffff on #be123c]⚠[/]" if blink else "[bold #facc15]⚠[/]"
                 tag = f"[bold #fb7185]{t('badge_waiting')}[/]"
             else:
                 icon = "[bold #38bdf8]●[/]"
-                tag = f"[dim #7dd3fc]{t('badge_new_window')}[/]"
+                tag = f"[#7dd3fc]{t('badge_new_window')}[/]"
             if self.in_workspace_group:
                 self._label.update(
-                    f"{indent}{icon} [bold]{title}[/] {tag}\n"
-                    f"{indent}  [dim]{escape(w.window_name)}[/]"
+                    f"{indent}{icon} [bold #ffffff]{title}[/] {tag}\n"
+                    f"{indent}  [#94a3b8]{escape(w.window_name)}[/]"
                 )
             else:
                 ws = data.shorten_path(w.cwd, 34)
                 self._label.update(
-                    f"{icon} [bold]{title}[/] {tag}\n"
-                    f"  [dim]{escape(ws)}[/]"
+                    f"{icon} [bold #ffffff]{title}[/] {tag}\n"
+                    f"  [#94a3b8]{escape(ws)}[/]"
                 )
             return
 
@@ -874,29 +929,29 @@ class SessionListItem(ListItem):
         kind = s.state_kind
         if kind == "waiting":
             blink = (frame // 4) % 2 == 0
-            icon = "[bold #fb7185 on #3f1622]⚠[/]" if blink else "[bold #fbbf24]⚠[/]"
+            icon = "[bold #ffffff on #be123c]⚠[/]" if blink else "[bold #facc15]⚠[/]"
             badge = f"[bold #fb7185]{t('badge_waiting')}[/]"
         elif kind == "running":
             icon = f"[bold #2dd4bf]{SPINNER_RUNNING[frame % len(SPINNER_RUNNING)]}[/]"
-            badge = f"[#2dd4bf]{t('badge_running')}[/]"
+            badge = f"[bold #2dd4bf]{t('badge_running')}[/]"
         elif kind == "background":
-            icon = f"[bold #fbbf24]{SPINNER_BG[frame % len(SPINNER_BG)]}[/]"
-            badge = f"[#fbbf24]{t('badge_bg')}[/]"
+            icon = f"[bold #facc15]{SPINNER_BG[frame % len(SPINNER_BG)]}[/]"
+            badge = f"[bold #facc15]{t('badge_bg')}[/]"
         elif kind == "active_idle":
             icon = "[bold #4ade80]●[/]"
-            badge = f"[#4ade80]{t('badge_active')}[/]"
+            badge = f"[bold #4ade80]{t('badge_active')}[/]"
         elif kind == "external_idle":
-            icon = "[#c084fc]◉[/]"
-            badge = f"[#c084fc]{t('badge_open')}[/]"
+            icon = "[bold #d8b4fe]◉[/]"
+            badge = f"[#d8b4fe]{t('badge_open')}[/]"
         else:
-            icon = "[dim]○[/]"
+            icon = "[#94a3b8]○[/]"
             badge = ""
 
         chk = "[bold #fb7185]\\[✓][/] " if self.is_multi_selected else ""
-        pin = "[bold #fbbf24]★ [/]" if s.pinned else ""
+        pin = "[bold #facc15]★ [/]" if s.pinned else ""
         title = escape(s.display_title)
-        agent_tag = f" [dim #c084fc]({escape(s.agent_name)})[/]" if s.agent_name else ""
-        prefix_str = f"[dim #71717a]{escape(self.tree_prefix)}[/]" if self.tree_prefix else ""
+        agent_tag = f" [#d8b4fe]({escape(s.agent_name)})[/]" if s.agent_name else ""
+        prefix_str = f"[#94a3b8]{escape(self.tree_prefix)}[/]" if self.tree_prefix else ""
         sub_indent = " " * len(self.tree_prefix)
         rel = data.format_relative_time(s.last_modified_ts)
         split_tag = f"[#7dd3fc]{t('badge_split')}[/]" if s.tmux_window_panes > 1 else ""
@@ -905,10 +960,10 @@ class SessionListItem(ListItem):
         else:
             ws = escape(data.shorten_path(s.workspace_path, 32))
             meta_bits = [b for b in [badge, split_tag, rel, t("steps", n=s.step_count), ws] if b]
-        meta_line = " [dim]·[/] ".join(meta_bits)
+        meta_line = " [#64748b]·[/] ".join(meta_bits)
         self._label.update(
-            f"{indent}{chk}{prefix_str}{icon} {pin}[bold]{title}[/]{agent_tag}\n"
-            f"{indent}{sub_indent}  [dim]{meta_line}[/]"
+            f"{indent}{chk}{prefix_str}{icon} {pin}[bold #ffffff]{title}[/]{agent_tag}\n"
+            f"{indent}{sub_indent}  [#cbd5e1]{meta_line}[/]"
         )
 
 
@@ -920,25 +975,25 @@ class AgySessionManagerApp(App):
         scrollbar-background: ansi_default;
         scrollbar-background-hover: ansi_default;
         scrollbar-background-active: ansi_default;
-        scrollbar-color: #3f3f46;
-        scrollbar-color-hover: #52525b;
-        scrollbar-color-active: #71717a;
+        scrollbar-color: #64748b;
+        scrollbar-color-hover: #94a3b8;
+        scrollbar-color-active: #e2e8f0;
         scrollbar-size-vertical: 1;
     }
     Screen {
         background: ansi_default;
-        color: #e4e4e7;
+        color: #f8fafc;
     }
     #top-bar {
         height: 2;
         background: ansi_default;
-        border-bottom: solid #3f3f46;
+        border-bottom: solid #64748b;
         padding: 0 1;
         align: left middle;
     }
     #brand {
         width: auto;
-        color: #f4f4f5;
+        color: #ffffff;
         text-style: bold;
         padding-right: 2;
     }
@@ -950,12 +1005,12 @@ class AgySessionManagerApp(App):
     #hint-badge {
         width: 1fr;
         text-align: right;
-        color: #71717a;
+        color: #cbd5e1;
     }
     #search-bar {
         height: 3;
         background: ansi_default;
-        border-bottom: solid #3f3f46;
+        border-bottom: solid #64748b;
         padding: 0 1;
         display: none;
     }
@@ -969,11 +1024,15 @@ class AgySessionManagerApp(App):
         border: none;
         background: ansi_default;
         background-tint: transparent;
-        color: #f4f4f5;
+        color: #ffffff;
     }
     #search-input:focus {
         background: ansi_default;
         background-tint: transparent;
+    }
+    #search-input > .input--placeholder {
+        color: #94a3b8;
+        text-style: none;
     }
     #main-body {
         height: 1fr;
@@ -981,7 +1040,7 @@ class AgySessionManagerApp(App):
     }
     #left-pane {
         width: 46%;
-        border-right: solid #3f3f46;
+        border-right: solid #64748b;
         height: 1fr;
         background: ansi_default;
     }
@@ -1001,23 +1060,23 @@ class AgySessionManagerApp(App):
         border-left: blank;
     }
     #session-list > ListItem.-hovered {
-        background: #1c1c20;
+        background: #172554;
     }
     #session-list > ListItem.-highlight {
-        background: #1f1f23;
-        border-left: thick #52525b;
+        background: #1e293b;
+        border-left: thick #94a3b8;
     }
     #session-list:focus > ListItem.-highlight {
-        background: #27272a;
+        background: #1e3a5f;
         border-left: thick #38bdf8;
     }
     #session-list > ListItem.is-selected {
-        background: #2a181e;
+        background: #4c1d2e;
         border-left: thick #fb7185;
     }
     #session-list > ListItem.is-selected.-highlight,
     #session-list:focus > ListItem.is-selected.-highlight {
-        background: #362028;
+        background: #6b213a;
         border-left: thick #38bdf8;
     }
     #session-list > ListItem.section-row {
@@ -1033,11 +1092,11 @@ class AgySessionManagerApp(App):
         height: 1;
     }
     #session-list > ListItem.ws-group-row.-highlight {
-        background: #1f1f23;
-        border-left: thick #52525b;
+        background: #1e293b;
+        border-left: thick #94a3b8;
     }
     #session-list:focus > ListItem.ws-group-row.-highlight {
-        background: #27272a;
+        background: #1e3a5f;
         border-left: thick #38bdf8;
     }
     #right-pane {
@@ -1048,7 +1107,7 @@ class AgySessionManagerApp(App):
     }
     #preview-header {
         height: auto;
-        border-bottom: solid #3f3f46;
+        border-bottom: solid #64748b;
         padding-bottom: 1;
         margin-bottom: 1;
     }
@@ -1061,28 +1120,28 @@ class AgySessionManagerApp(App):
     }
     ModalScreen {
         align: center middle;
-        background: rgba(9, 9, 11, 0.72);
+        background: rgba(0, 0, 0, 0.78);
     }
     #modal-box {
         width: 68;
         height: auto;
-        background: #18181b;
-        border: round #52525b;
+        background: #1e293b;
+        border: round #94a3b8;
         padding: 1 2;
     }
     #new-modal-box {
         width: 78;
         height: auto;
         max-height: 90%;
-        background: #18181b;
-        border: round #52525b;
+        background: #1e293b;
+        border: round #94a3b8;
         padding: 1 2;
     }
     #known-ws-list {
         height: 6;
-        background: #111113;
+        background: #0f172a;
         background-tint: transparent;
-        border: solid #3f3f46;
+        border: solid #64748b;
         margin-top: 0;
     }
     #known-ws-list:focus {
@@ -1096,21 +1155,21 @@ class AgySessionManagerApp(App):
     }
     #known-ws-list > ListItem.-highlight,
     #known-ws-list:focus > ListItem.-highlight {
-        background: #27272a;
+        background: #1e3a5f;
     }
     #handover-modal-box {
         width: 86;
         height: auto;
         max-height: 90%;
-        background: #18181b;
-        border: round #52525b;
+        background: #1e293b;
+        border: round #94a3b8;
         padding: 1 2;
     }
     #handover-targets {
         height: 7;
-        background: #111113;
+        background: #0f172a;
         background-tint: transparent;
-        border: solid #3f3f46;
+        border: solid #64748b;
         margin-top: 1;
     }
     #handover-targets:focus {
@@ -1122,14 +1181,14 @@ class AgySessionManagerApp(App):
     }
     #handover-targets > ListItem.-highlight,
     #handover-targets:focus > ListItem.-highlight {
-        background: #27272a;
+        background: #1e3a5f;
     }
     #handover-text {
         height: 11;
         margin-top: 1;
-        background: #111113;
-        border: solid #3f3f46;
-        color: #e4e4e7;
+        background: #0f172a;
+        border: solid #64748b;
+        color: #f8fafc;
     }
     #handover-text:focus {
         border: solid #38bdf8;
@@ -1138,15 +1197,15 @@ class AgySessionManagerApp(App):
         width: 78;
         height: auto;
         max-height: 85%;
-        background: #18181b;
-        border: round #52525b;
+        background: #1e293b;
+        border: round #94a3b8;
         padding: 1 2;
     }
     #split-targets {
         height: 10;
-        background: #111113;
+        background: #0f172a;
         background-tint: transparent;
-        border: solid #3f3f46;
+        border: solid #64748b;
         margin-top: 1;
     }
     #split-targets:focus {
@@ -1158,22 +1217,26 @@ class AgySessionManagerApp(App):
     }
     #split-targets > ListItem.-highlight,
     #split-targets:focus > ListItem.-highlight {
-        background: #27272a;
+        background: #1e3a5f;
     }
     ModalScreen Input {
-        background: #111113;
+        background: #0f172a;
         background-tint: transparent;
-        border: solid #3f3f46;
-        color: #f4f4f5;
+        border: solid #64748b;
+        color: #ffffff;
     }
     ModalScreen Input:focus {
-        background: #111113;
+        background: #0f172a;
         background-tint: transparent;
         border: solid #38bdf8;
     }
+    ModalScreen Input > .input--placeholder {
+        color: #94a3b8;
+        text-style: none;
+    }
     .modal-title {
         text-style: bold;
-        color: #f4f4f5;
+        color: #ffffff;
         margin-bottom: 1;
     }
     #cwd-completions {
@@ -1181,9 +1244,9 @@ class AgySessionManagerApp(App):
         max-height: 4;
         padding: 0 1;
         margin-top: 0;
-        background: #111113;
-        border: solid #3f3f46;
-        color: #a1a1aa;
+        background: #0f172a;
+        border: solid #64748b;
+        color: #cbd5e1;
         display: none;
     }
     #cwd-completions.visible {
@@ -1192,9 +1255,9 @@ class AgySessionManagerApp(App):
     #quick-chat-bar {
         height: 3;
         background: ansi_default;
-        border: round #3f3f46;
+        border: round #64748b;
         border-title-align: left;
-        border-title-color: #a1a1aa;
+        border-title-color: #cbd5e1;
         border-title-background: ansi_default;
         padding: 0 1;
         margin: 0 1;
@@ -1202,55 +1265,56 @@ class AgySessionManagerApp(App):
     #quick-chat-bar:focus-within {
         background: ansi_default;
         border: round #38bdf8;
-        border-title-color: #38bdf8;
+        border-title-color: #7dd3fc;
         border-title-style: bold;
     }
     #quick-chat-input {
         width: 1fr;
         background: ansi_default;
         background-tint: transparent;
-        color: #f4f4f5;
+        color: #ffffff;
     }
     #quick-chat-input:focus {
         background: ansi_default;
         background-tint: transparent;
     }
     #quick-chat-input > .input--placeholder {
-        color: #71717a;
+        color: #94a3b8;
         text-style: none;
     }
     #quick-chat-input > .input--cursor {
-        background: #e4e4e7;
-        color: #09090b;
+        background: #ffffff;
+        color: #0f172a;
     }
     #quick-chat-input > .input--selection {
-        background: #27272a;
-        color: #f4f4f5;
+        background: #1e3a5f;
+        color: #ffffff;
     }
     #confirm-bar {
         height: auto;
         min-height: 1;
         padding: 0 2;
-        background: #272219;
-        border-top: solid #fbbf24;
-        color: #e4e4e7;
+        background: #422006;
+        border-top: solid #facc15;
+        color: #fefce8;
         display: none;
     }
     #confirm-bar.visible {
         display: block;
     }
     #confirm-bar.danger {
-        background: #2a181d;
+        background: #4c0519;
         border-top: solid #fb7185;
+        color: #fff1f2;
     }
     #hotkey-bar {
         height: auto;
         background: ansi_default;
         padding: 0 1;
-        color: #a1a1aa;
+        color: #e2e8f0;
     }
     .modal-label {
-        color: #a1a1aa;
+        color: #e2e8f0;
         margin-top: 1;
     }
     .modal-buttons {
@@ -1260,24 +1324,24 @@ class AgySessionManagerApp(App):
     }
     .modal-buttons Button {
         margin-left: 1;
-        background: #27272a;
-        color: #e4e4e7;
-        border: round #52525b;
+        background: #334155;
+        color: #ffffff;
+        border: round #94a3b8;
     }
     .modal-buttons Button:hover,
     .modal-buttons Button:focus {
-        background: #3f3f46;
-        border: round #a1a1aa;
+        background: #475569;
+        border: round #e2e8f0;
     }
     .modal-buttons Button.-primary {
-        background: #164e63;
-        color: #f0f9ff;
-        border: round #38bdf8;
+        background: #0284c7;
+        color: #ffffff;
+        border: round #7dd3fc;
     }
     .modal-buttons Button.-primary:hover,
     .modal-buttons Button.-primary:focus {
-        background: #0e7490;
-        border: round #7dd3fc;
+        background: #0369a1;
+        border: round #bae6fd;
     }
     """
 
@@ -1337,11 +1401,20 @@ class AgySessionManagerApp(App):
     def all_workspaces(self) -> bool:
         return self.scope_workspace is None
 
+    @staticmethod
+    def _top_hint_text() -> str:
+        kind = tmux_ctrl.backend_kind()
+        if kind == "windows_wt":
+            return t("top_hint_win_wt")
+        if kind == "windows_console":
+            return t("top_hint_win_console")
+        return t("top_hint")
+
     def compose(self) -> ComposeResult:
         with Horizontal(id="top-bar"):
             yield Static("[#38bdf8]◈[/] [bold #f4f4f5]AGY Session Manager[/]", id="brand", markup=True)
             yield Static("", id="scope-badge")
-            yield Static(t("top_hint"), id="hint-badge")
+            yield Static(self._top_hint_text(), id="hint-badge")
         with Container(id="search-bar"):
             yield Input(placeholder=t("search_placeholder"), id="search-input")
         with Horizontal(id="main-body"):
@@ -1371,8 +1444,13 @@ class AgySessionManagerApp(App):
         self.set_interval(1.0, self._poll_data)
 
     def _tick_animation(self) -> None:
+        if not self.is_running:
+            return
         self.frame = (self.frame + 1) % 1000
-        lv = self.query_one("#session-list", ListView)
+        try:
+            lv = self.query_one("#session-list", ListView)
+        except Exception:
+            return
         for item in lv.children:
             if isinstance(item, SessionListItem) and item.section_header is None:
                 if (
@@ -1432,20 +1510,41 @@ class AgySessionManagerApp(App):
         which conversation each pane is running.
         """
         holders = data.presence_lock_holders()
-        if not holders:
+        if holders:
+            parents = {s.conversation_id: s.parent_conversation_id for s in sessions}
+            for w in windows:
+                if not w.pane_pid:
+                    continue
+                held = [cid for cid, pid in holders.items() if data.pid_is_descendant(pid, w.pane_pid)]
+                if not held or w.conv_id in held:
+                    continue
+                # Subagent conversations are locked by the same process; link the top-level one
+                roots = [cid for cid in held if not parents.get(cid)]
+                pick = roots or held
+                if len(pick) == 1:
+                    tmux_ctrl.link_window(w, pick[0])
             return
-        parents = {s.conversation_id: s.parent_conversation_id for s in sessions}
+
+        # Fallback without /proc/locks (Windows): match a newly spawned unlinked window
+        # to a unique newly locked root session in the same workspace.
+        linked_cids = {w.conv_id for w in windows if w.conv_id}
         for w in windows:
-            if not w.pane_pid:
+            if w.conv_id or not w.created_at or not w.cwd:
                 continue
-            held = [cid for cid, pid in holders.items() if data.pid_is_descendant(pid, w.pane_pid)]
-            if not held or w.conv_id in held:
-                continue
-            # Subagent conversations are locked by the same process; link the top-level one
-            roots = [cid for cid in held if not parents.get(cid)]
-            pick = roots or held
-            if len(pick) == 1:
-                tmux_ctrl.link_window(w, pick[0])
+            w_cwd = os.path.normcase(data.normalize_workspace_path(w.cwd))
+            candidates = [
+                s
+                for s in sessions
+                if s.is_externally_locked
+                and s.conversation_id not in linked_cids
+                and not s.parent_conversation_id
+                and s.last_modified_ts >= w.created_at - 5.0
+                and os.path.normcase(data.normalize_workspace_path(s.workspace_path)) == w_cwd
+            ]
+            if len(candidates) == 1:
+                cid = candidates[0].conversation_id
+                tmux_ctrl.link_window(w, cid)
+                linked_cids.add(cid)
 
     def _collect_state(
         self, scope_workspace: Optional[str], query: str
@@ -1499,14 +1598,14 @@ class AgySessionManagerApp(App):
         wait_cnt = unlinked_wait + sess_wait
         wait_part = f"  [bold #fb7185]{t('waiting_badge', n=wait_cnt)}[/]" if wait_cnt > 0 else ""
         group_part = f"  [bold #7dd3fc]{t('group_badge')}[/]" if self.group_by_workspace else ""
-        tree_part = f"  [bold #c084fc]{t('tree_badge')}[/]" if self.tree_view else ""
+        tree_part = f"  [bold #d8b4fe]{t('tree_badge')}[/]" if self.tree_view else ""
         if hidden_cnt > 0:
             sel_part = f"  [bold #fb7185]{t('selected_badge_hidden', n=sel_cnt, h=hidden_cnt)}[/]"
         elif sel_cnt > 0:
             sel_part = f"  [bold #fb7185]{t('selected_badge', n=sel_cnt)}[/]"
         else:
             sel_part = ""
-        active_part = f"[dim]{t('active_count', n=active_cnt)}[/]"
+        active_part = f"[#cbd5e1]{t('active_count', n=active_cnt)}[/]"
         if self.scope_workspace is None:
             scope_el.update(
                 f"[bold #4ade80]{t('scope_all')}[/]  {active_part}{group_part}{tree_part}{wait_part}{sel_part}"
@@ -1791,20 +1890,20 @@ class AgySessionManagerApp(App):
             hdr.update(
                 f"[bold #7dd3fc]📁 {escape(name)}[/]\n"
                 f"{status_line}"
-                f"[dim]{t('lbl_dir')}[/] {escape(path_disp)}\n"
-                f"[dim]{summary_line}[/]"
+                f"[#94a3b8]{t('lbl_dir')}[/] [#f8fafc]{escape(path_disp)}[/]\n"
+                f"[#cbd5e1]{summary_line}[/]"
             )
             out = Text()
             out.append(t("preview_ws_actions_title") + "\n", style="bold #38bdf8")
-            out.append(t("preview_ws_actions_body") + "\n\n", style="#a1a1aa")
+            out.append(t("preview_ws_actions_body") + "\n\n", style="#e2e8f0")
             out.append(t("preview_ws_recent_title") + "\n", style="bold #38bdf8")
             if not g.sessions and not g.unlinked_windows:
-                out.append(t("preview_ws_no_sessions") + "\n", style="dim")
+                out.append(t("preview_ws_no_sessions") + "\n", style="#94a3b8")
             else:
                 for w in g.unlinked_windows[:4]:
                     w_icon = "⚠ " if getattr(w, "waiting_for_user", False) else "● "
                     out.append(w_icon, style="bold #fb7185" if getattr(w, "waiting_for_user", False) else "bold #38bdf8")
-                    out.append(f"{getattr(w, 'title', '') or getattr(w, 'window_name', '')}\n", style="#e4e4e7")
+                    out.append(f"{getattr(w, 'title', '') or getattr(w, 'window_name', '')}\n", style="#f8fafc")
                 for s in g.sessions[:12]:
                     kind = s.state_kind
                     if kind == "waiting":
@@ -1814,28 +1913,29 @@ class AgySessionManagerApp(App):
                     elif kind == "active_idle":
                         ic, st = "● ", "bold #4ade80"
                     elif kind == "external_idle":
-                        ic, st = "◉ ", "#c084fc"
+                        ic, st = "◉ ", "bold #d8b4fe"
                     else:
-                        ic, st = "○ ", "dim"
+                        ic, st = "○ ", "#94a3b8"
                     rel = data.format_relative_time(s.last_modified_ts)
                     out.append(ic, style=st)
-                    out.append(s.display_title, style="#e4e4e7")
+                    out.append(s.display_title, style="#f8fafc")
                     if rel:
-                        out.append(f"  · {rel}", style="dim")
+                        out.append(f"  · {rel}", style="#94a3b8")
                     out.append("\n")
             body.update(out)
             return
 
         if item.unlinked_window is not None:
             w = item.unlinked_window
+            live_hint = t("preview_live_hint_win") if tmux_ctrl.use_windows_backend() else t("preview_live_hint")
             hdr.update(
                 f"[bold #7dd3fc]{escape(w.title or w.window_name)}[/]\n"
-                f"[dim]{t('lbl_window')}[/] {escape(w.window_name)}  "
-                f"[dim]{t('lbl_dir')}[/] {escape(w.cwd)}\n"
-                f"{t('preview_live_hint')}"
+                f"[#94a3b8]{t('lbl_window')}[/] [#f8fafc]{escape(w.window_name)}[/]  "
+                f"[#94a3b8]{t('lbl_dir')}[/] [#f8fafc]{escape(w.cwd)}[/]\n"
+                f"{live_hint}"
             )
             pane_text = tmux_ctrl.capture_pane(w.pane_id or w.window_id, lines=40)
-            body.update(Text(pane_text or t("preview_empty_screen"), style="dim"))
+            body.update(Text(pane_text or t("preview_empty_screen"), style="#cbd5e1"))
             return
 
         s = item.session
@@ -1854,17 +1954,17 @@ class AgySessionManagerApp(App):
         parent_line = ""
         if s.parent_conversation_id:
             agent_bit = (
-                f"  [dim]{t('lbl_agent')}[/] [#c084fc]{escape(s.agent_name)}[/]"
+                f"  [#94a3b8]{t('lbl_agent')}[/] [#d8b4fe]{escape(s.agent_name)}[/]"
                 if s.agent_name
                 else ""
             )
-            parent_line = f"\n[dim]{t('lbl_parent')}[/] {escape(s.parent_conversation_id[:8])}{agent_bit}"
+            parent_line = f"\n[#94a3b8]{t('lbl_parent')}[/] [#f8fafc]{escape(s.parent_conversation_id[:8])}[/]{agent_bit}"
 
         hdr.update(
-            f"[bold #f4f4f5]{escape(s.display_title)}[/]\n"
-            f"{status_label}  [dim]·  {t('steps', n=s.step_count)}  ·  {rel}[/]\n"
-            f"[dim]{t('lbl_dir')}[/] {escape(s.workspace_path or '(none)')}\n"
-            f"[dim]{t('lbl_id')}[/]  {escape(s.conversation_id)}{parent_line}"
+            f"[bold #ffffff]{escape(s.display_title)}[/]\n"
+            f"{status_label}  [#cbd5e1]·  {t('steps', n=s.step_count)}  ·  {rel}[/]\n"
+            f"[#94a3b8]{t('lbl_dir')}[/] [#f8fafc]{escape(s.workspace_path or '(none)')}[/]\n"
+            f"[#94a3b8]{t('lbl_id')}[/]  [#cbd5e1]{escape(s.conversation_id)}[/]{parent_line}"
         )
 
         if s.state_kind == "waiting" and s.tmux_window_id:
@@ -1879,17 +1979,17 @@ class AgySessionManagerApp(App):
             for role, text in msgs:
                 if role == "USER":
                     out.append(f"{t('lbl_you')}\n", style="bold #38bdf8")
-                    out.append(text + "\n\n", style="#e4e4e7")
+                    out.append(text + "\n\n", style="#ffffff")
                 else:
                     out.append("AGY\n", style="bold #4ade80")
-                    out.append(text + "\n\n", style="#a1a1aa")
+                    out.append(text + "\n\n", style="#e2e8f0")
             body.update(out)
         elif s.tmux_window_id:
             pane_text = tmux_ctrl.capture_pane(s.tmux_pane_id or s.tmux_window_id, lines=40)
-            body.update(Text(pane_text or t("preview_no_transcript"), style="dim"))
+            body.update(Text(pane_text or t("preview_no_transcript"), style="#cbd5e1"))
         else:
             fallback = s.preview.strip() if s.preview else t("preview_no_preview")
-            body.update(Text(fallback, style="dim"))
+            body.update(Text(fallback, style="#cbd5e1"))
 
     def _toggle_group_collapsed(self, norm_path: str, collapse: Optional[bool] = None) -> None:
         if collapse is None:
@@ -1960,7 +2060,12 @@ class AgySessionManagerApp(App):
             self._toggle_group_collapsed(it.workspace_group.norm_path)
             return
         if it.unlinked_window is not None:
-            tmux_ctrl.select_window(it.unlinked_window.window_id, it.unlinked_window.pane_id)
+            ok = tmux_ctrl.select_window(it.unlinked_window.window_id, it.unlinked_window.pane_id)
+            if not ok and tmux_ctrl.backend_kind() == "windows_wt":
+                self.notify(
+                    t("notify_win_already_open", title=it.unlinked_window.title or it.unlinked_window.window_name),
+                    severity="information",
+                )
             return
         if it.session is not None:
             s = it.session
@@ -1968,6 +2073,9 @@ class AgySessionManagerApp(App):
                 # Another agy process (other terminal or a background -p turn) owns this
                 # conversation; opening a second one on top of it would corrupt it.
                 self.notify(t("notify_open_ext", title=s.display_title), severity="warning")
+                return
+            if s.tmux_window_id and tmux_ctrl.backend_kind() == "windows_wt":
+                self.notify(t("notify_win_already_open", title=s.display_title), severity="information")
                 return
             cwd = s.workspace_path or self.launch_cwd
             if not s.tmux_window_id and s.workspace_path and not Path(s.workspace_path).is_dir():
@@ -1979,6 +2087,8 @@ class AgySessionManagerApp(App):
             )
             if not ok:
                 self.notify(t("notify_open_fail", title=s.display_title), severity="error")
+            elif tmux_ctrl.use_windows_backend():
+                self._refresh_data(force=True)
 
     def action_send_message(self) -> None:
         if self._pending_mode is not None:
@@ -2004,6 +2114,17 @@ class AgySessionManagerApp(App):
                 targets_sessions = [it.session]
             else:
                 return
+
+        if target_unlinked is not None and not tmux_ctrl.supports_live_input():
+            self.notify(t("notify_win_live_msg_unsupported"), severity="warning")
+            return
+        if (
+            len(targets_sessions) == 1
+            and targets_sessions[0].tmux_window_id
+            and not tmux_ctrl.supports_live_input()
+        ):
+            self.notify(t("notify_win_live_msg_unsupported"), severity="warning")
+            return
 
         if target_unlinked is not None:
             summary = t("msg_target_unlinked", title=target_unlinked.title or target_unlinked.window_name)
@@ -2140,13 +2261,17 @@ class AgySessionManagerApp(App):
             def _worker() -> None:
                 ext_skip = False
                 wait_skip = False
+                live_unsupported = False
                 ok = False
                 if tgt.tmux_window_id:
-                    pane = tgt.tmux_pane_id or tgt.tmux_window_id
-                    if tmux_ctrl.detect_waiting_prompt(pane):
-                        wait_skip = True
+                    if not tmux_ctrl.supports_live_input():
+                        live_unsupported = True
                     else:
-                        ok = tmux_ctrl.send_text_to_window(pane, handover_text, submit=True)
+                        pane = tgt.tmux_pane_id or tgt.tmux_window_id
+                        if tmux_ctrl.detect_waiting_prompt(pane):
+                            wait_skip = True
+                        else:
+                            ok = tmux_ctrl.send_text_to_window(pane, handover_text, submit=True)
                 elif tgt.is_externally_locked:
                     ext_skip = True
                 else:
@@ -2158,7 +2283,9 @@ class AgySessionManagerApp(App):
                     )
 
                 def _finish() -> None:
-                    if wait_skip:
+                    if live_unsupported:
+                        self.notify(t("notify_win_live_msg_unsupported"), severity="warning")
+                    elif wait_skip:
                         self.notify(t("notify_handover_wait", title=tgt.display_title), severity="warning")
                     elif ext_skip:
                         self.notify(t("notify_handover_ext", title=tgt.display_title), severity="warning")
@@ -2232,10 +2359,12 @@ class AgySessionManagerApp(App):
                 if self._last_jumped_waiting_wid in keys:
                     next_pos = (keys.index(self._last_jumped_waiting_wid) + 1) % len(waiting_live)
                     chosen = waiting_live[next_pos]
-            key_id, wid, pid, _title, ws_norm = chosen
+            key_id, wid, pid, title, ws_norm = chosen
             self._last_jumped_waiting_wid = pid or wid
             _focus_row(key_id, ws_norm)
-            tmux_ctrl.select_window(wid, pid)
+            ok = tmux_ctrl.select_window(wid, pid)
+            if not ok and tmux_ctrl.backend_kind() == "windows_wt":
+                self.notify(t("notify_win_already_open", title=title), severity="information")
             return
 
         if waiting_other:
@@ -2352,6 +2481,8 @@ class AgySessionManagerApp(App):
             cwd, extra_args = res
             if not tmux_ctrl.spawn_new_session(cwd=cwd, extra_args=extra_args):
                 self.notify(t("notify_quick_chat_fail"), severity="error")
+            elif tmux_ctrl.use_windows_backend():
+                self._refresh_data(force=True)
 
         self.push_screen(NewSessionModal(default_cwd, known_workspaces=known), _after)
 
@@ -2371,6 +2502,8 @@ class AgySessionManagerApp(App):
             return
         if not tmux_ctrl.spawn_new_session(cwd=target):
             self.notify(t("notify_quick_chat_fail"), severity="error")
+        elif tmux_ctrl.use_windows_backend():
+            self._refresh_data(force=True)
 
     def _show_confirm(self, mode: str, message: str, danger: bool = False) -> None:
         self._pending_mode = mode
@@ -2516,7 +2649,7 @@ class AgySessionManagerApp(App):
                 deadline = time.monotonic() + 2.0
                 while time.monotonic() < deadline:
                     holders = data.presence_lock_holders()
-                    if not holders or not any(cid in holders for cid in killed_cids):
+                    if not any(data.check_presence_lock(cid, holders) for cid in killed_cids):
                         break
                     time.sleep(0.1)
             cids = [s.conversation_id for s in targets]
@@ -2698,7 +2831,7 @@ class AgySessionManagerApp(App):
         if self._pending_mode is not None:
             self._clear_confirm()
         i18n.toggle_lang(persist=True)
-        self.query_one("#hint-badge", Static).update(t("top_hint"))
+        self.query_one("#hint-badge", Static).update(self._top_hint_text())
         self.query_one("#hotkey-bar", Static).update(t("hotkey_bar"))
         self.query_one("#search-input", Input).placeholder = t("search_placeholder")
         self.query_one("#quick-chat-input", QuickChatInput).placeholder = t("quick_chat_placeholder")

@@ -34,8 +34,9 @@
 ## 系統需求
 
 - **Google Antigravity CLI (`agy`)** 已安裝並在 `$PATH` 中
-- **tmux**（建議 `>= 3.2`）
 - **Python 3.10+**（含 `venv` 模組）
+- **Linux / macOS**：**tmux**（建議 `>= 3.2`）
+- **Windows（原生）**：不需 `tmux` 或 WSL；於 **Windows Terminal** 內執行時會自動以分頁與左右並排分割管理對話，否則自動使用獨立主控台視窗（支援 `Enter` 聚焦切換與左右並排排列）。
 
 ---
 
@@ -58,6 +59,20 @@ git clone https://github.com/rbtyan/agy-session-manager.git ~/.local/share/agy-s
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 ```
+
+### Windows（原生 PowerShell）
+
+```powershell
+git clone https://github.com/rbtyan/agy-session-manager.git "$env:USERPROFILE\.local\share\agy-session-manager"
+powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\agy-session-manager\install.ps1"
+```
+
+`install.ps1` 會自動：
+1. 檢查 Python 3.10+、`agy` 與 Windows Terminal (`wt.exe`)
+2. 在專案目錄內建立獨立 `.venv` 並安裝 `textual`
+3. 在 `%USERPROFILE%\.local\bin` 建立 `agym.cmd` 啟動器，並自動加入使用者 `PATH`
+
+> **Windows 說明**：原生 Windows 使用 Windows Terminal 分頁／並排（或獨立主控台視窗）取代 `tmux`。切換回 Manager 請使用 `Ctrl+Tab`（Windows Terminal）或 `Alt+Tab`（獨立視窗）。即時擷取終端畫面與直接往開啟中的互動視窗貼入訊息（`m`/`c`）需依賴 `tmux`；對歷史 session 透過背景 `agy --print` 傳訊與上下文轉交則在 Windows 上完整支援。
 
 ### 更新版本
 
@@ -96,6 +111,7 @@ rm -rf ~/.local/share/agy-session-manager
 | 變數 | 說明 |
 | :--- | :--- |
 | `AGYM_LANG=en\|zh` | 覆寫自動偵測的介面語系（`en` 或 `zh`） |
+| `AGYM_WIN_TERMINAL=auto\|wt\|console` | 僅 Windows：指定使用 Windows Terminal 分頁 (`wt`)、獨立主控台視窗 (`console`) 或自動偵測 (`auto`，預設) |
 
 ### 快捷鍵一覽
 
@@ -137,16 +153,19 @@ rm -rf ~/.local/share/agy-session-manager
 
 ```text
 agy-session-manager/
-├── agym             # 啟動腳本（建立/連線至 tmux -L agym）
+├── agym             # Linux/macOS 啟動腳本（建立/連線至 tmux -L agym）
+├── agym_cli.py      # 跨平台 Python CLI 進入點（Windows 主要啟動器）
 ├── tmux.conf        # 獨立 tmux 設定（隱藏狀態列、滑鼠捲動、快速返回綁定）
 ├── double_left.sh   # 空白輸入框左鍵偵測腳本
 ├── tui.py           # Textual 雙欄 TUI 介面與動畫排程
 ├── i18n.py          # 中／英雙語系與系統語系自動偵測
 ├── data.py          # 唯讀 SQLite / FTS5 / presence lock / transcript / 樹狀與刪除清理
-├── tmux_ctrl.py     # tmux pane/視窗管理、並排監看與權限提示偵測
-├── install.sh       # 跨主機一鍵安裝腳本
+├── tmux_ctrl.py     # Session 控制層（POSIX 用 tmux，Windows 委派至 win_ctrl）
+├── win_ctrl.py      # 原生 Windows 後端（Windows Terminal 分頁並排與獨立主控台視窗）
+├── install.sh       # Linux/macOS 一鍵安裝腳本
+├── install.ps1      # Windows 原生 PowerShell 安裝腳本
 ├── requirements.txt # Python 套件相依（textual）
-└── tests/           # 資料層單元測試
+└── tests/           # 資料層與無頭 TUI 單元測試
 ```
 
 - **平常瀏覽皆採 SQLite 唯讀模式 (`mode=ro`)** 讀取 `~/.gemini/antigravity-cli/conversation_summaries.db`，避免鎖定衝突。

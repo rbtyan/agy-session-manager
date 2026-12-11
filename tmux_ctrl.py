@@ -1,4 +1,8 @@
-"""tmux backend controller for AGY Session Manager (-L agym)."""
+"""Session backend controller for AGY Session Manager.
+
+Uses dedicated tmux (`-L agym`) on Linux/macOS, and delegates to the native
+Windows controller (`win_ctrl`) on Windows when not running inside tmux.
+"""
 
 from __future__ import annotations
 
@@ -6,7 +10,9 @@ import dataclasses
 import os
 import re
 import shlex
+import shutil
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -20,6 +26,30 @@ MANAGER_WINDOW = "manager"
 AGYM_LAUNCHER = Path(__file__).resolve().parent / "agym"
 BG_LOG_DIR = Path.home() / ".cache" / "agy-session-manager" / "bg"
 BG_LOG_KEEP = 50
+
+
+def use_windows_backend() -> bool:
+    """Return True when running natively on Windows outside tmux."""
+    override = (os.environ.get("AGYM_BACKEND") or "").strip().lower()
+    if override == "tmux":
+        return False
+    if override == "windows":
+        return True
+    return sys.platform == "win32" and not os.environ.get("TMUX")
+
+
+def backend_kind() -> str:
+    """Return 'tmux', 'windows_wt', or 'windows_console'."""
+    if not use_windows_backend():
+        return "tmux"
+    import win_ctrl
+
+    return "windows_wt" if win_ctrl.detect_terminal_mode() == "wt" else "windows_console"
+
+
+def supports_live_input() -> bool:
+    """Return True if the active backend can inject text directly into live session panes."""
+    return not use_windows_backend()
 
 WAITING_PROMPT_RE = re.compile(
     r"(?:"
@@ -45,6 +75,7 @@ class TmuxSessionWindow:
     pane_id: str = ""
     window_panes: int = 1
     pane_pid: int = 0
+    created_at: float = 0.0
 
 
 def _run_tmux(*args: str, check: bool = False) -> subprocess.CompletedProcess:
@@ -61,6 +92,31 @@ def _run_tmux(*args: str, check: bool = False) -> subprocess.CompletedProcess:
 
 def list_session_windows() -> list[TmuxSessionWindow]:
     """Return all active agy session panes/windows (excluding the manager window)."""
+    if use_windows_backend():
+        import win_ctrl
+
+        windows: list[TmuxSessionWindow] = []
+        for st in win_ctrl.list_session_windows():
+            wid = str(st.get("window_id") or "")
+            if not wid:
+                continue
+            windows.append(
+                TmuxSessionWindow(
+                    window_id=wid,
+                    window_name=str(st.get("window_name") or wid),
+                    conv_id=str(st.get("conv_id") or ""),
+                    cwd=str(st.get("cwd") or ""),
+                    title=str(st.get("title") or ""),
+                    pane_dead=False,
+                    waiting_for_user=False,
+                    pane_id=wid,
+                    window_panes=int(st.get("window_panes") or 1),
+                    pane_pid=int(st.get("child_pid") or st.get("pid") or 0),
+                    created_at=float(st.get("created_at") or 0.0),
+                )
+            )
+        return windows
+
     fmt = "#{window_id}\t#{window_name}\t#{pane_id}\t#{window_panes}\t#{@agy_conv_id}\t#{@agy_cwd}\t#{@agy_title}\t#{pane_dead}\t#{pane_pid}"
     res = _run_tmux("list-panes", "-s", "-t", TMUX_SESSION, "-F", fmt)
     if res.returncode != 0:
@@ -100,6 +156,13 @@ def list_session_windows() -> list[TmuxSessionWindow]:
 
 def link_window(w: TmuxSessionWindow, conversation_id: str) -> None:
     """Tag a pane (and its window, when it is the only pane) with the conversation it runs."""
+    if use_windows_backend():
+        import win_ctrl
+
+        if w.window_id:
+            win_ctrl.link_window(w.window_id, conversation_id)
+        w.conv_id = conversation_id
+        return
     if w.pane_id:
         _run_tmux("set-option", "-p", "-t", w.pane_id, "@agy_conv_id", conversation_id)
     if w.window_id and w.window_panes <= 1:
@@ -115,6 +178,10 @@ def _wrap_agy_command(agy_cmd: str) -> str:
 
 
 def select_window(window_id: str, pane_id: str = "") -> bool:
+    if use_windows_backend():
+        import win_ctrl
+
+        return win_ctrl.select_window(window_id)
     res = _run_tmux("select-window", "-t", window_id)
     if res.returncode != 0:
         return False
@@ -124,6 +191,8 @@ def select_window(window_id: str, pane_id: str = "") -> bool:
 
 
 def select_manager() -> bool:
+    if use_windows_backend():
+        return False
     res = _run_tmux("select-window", "-t", f"{TMUX_SESSION}:{MANAGER_WINDOW}")
     return res.returncode == 0
 
@@ -180,7 +249,11 @@ def open_or_resume_session(
     cwd: str,
     title: str = "",
 ) -> bool:
-    """Switch to existing tmux window/pane for conversation_id, or spawn one."""
+    """Switch to existing window/pane for conversation_id, or spawn one."""
+    if use_windows_backend():
+        import win_ctrl
+
+        return win_ctrl.open_or_resume_session(conversation_id, cwd, title)
     for w in list_session_windows():
         if w.conv_id == conversation_id:
             return select_window(w.window_id, w.pane_id)
@@ -192,10 +265,14 @@ def open_split_view(
     sess_a: tuple[str, str, str],
     sess_b: tuple[str, str, str],
 ) -> bool:
-    """Place two sessions side-by-side in a single tmux window (left & right panes).
+    """Place two sessions side-by-side (tmux split panes, WT split panes, or tiled consoles).
 
-    Each argument is (conversation_id, cwd, title). Reuses existing tmux panes if open.
+    Each argument is (conversation_id, cwd, title). Reuses existing panes/windows if open.
     """
+    if use_windows_backend():
+        import win_ctrl
+
+        return win_ctrl.open_split_view(sess_a, sess_b)
     cid_a, cwd_a, title_a = sess_a
     cid_b, cwd_b, title_b = sess_b
     if not cid_a or not cid_b or cid_a == cid_b:
@@ -237,6 +314,8 @@ def open_split_view(
 
 def unsplit_pane(pane_id: str) -> bool:
     """Break a pane out of a split window into its own detached window."""
+    if use_windows_backend():
+        return False
     if not pane_id:
         return False
     res = _run_tmux("break-pane", "-d", "-s", pane_id)
@@ -244,7 +323,11 @@ def unsplit_pane(pane_id: str) -> bool:
 
 
 def spawn_new_session(cwd: str, extra_args: str = "", initial_prompt: str = "") -> bool:
-    """Spawn a brand-new agy session in a new tmux window."""
+    """Spawn a brand-new agy session in a new window or tab."""
+    if use_windows_backend():
+        import win_ctrl
+
+        return win_ctrl.spawn_new_session(cwd, extra_args=extra_args, initial_prompt=initial_prompt)
     target_cwd = cwd if (cwd and Path(cwd).is_dir()) else str(Path.home())
     # Generate unique placeholder name
     existing = {w.window_name for w in list_session_windows()}
@@ -308,6 +391,10 @@ def spawn_new_session(cwd: str, extra_args: str = "", initial_prompt: str = "") 
 
 
 def kill_window(window_id: str, pane_id: str = "") -> bool:
+    if use_windows_backend():
+        import win_ctrl
+
+        return win_ctrl.kill_window(window_id)
     if pane_id:
         res = _run_tmux("kill-pane", "-t", pane_id)
         if res.returncode == 0:
@@ -317,6 +404,11 @@ def kill_window(window_id: str, pane_id: str = "") -> bool:
 
 
 def set_window_title(window_id: str, title: str, pane_id: str = "") -> None:
+    if use_windows_backend():
+        import win_ctrl
+
+        win_ctrl.set_window_title(window_id, title)
+        return
     _run_tmux("set-option", "-w", "-t", window_id, "@agy_title", title)
     if pane_id:
         _run_tmux("set-option", "-p", "-t", pane_id, "@agy_title", title)
@@ -324,6 +416,8 @@ def set_window_title(window_id: str, title: str, pane_id: str = "") -> None:
 
 def send_text_to_window(window_id: str, text: str, submit: bool = True) -> bool:
     """Deliver text into a live agy tmux window safely using bracketed paste."""
+    if use_windows_backend():
+        return False
     if not text or not text.strip():
         return False
     # Exit tmux copy-mode if the target pane is currently scrolled back
@@ -396,15 +490,29 @@ def send_background_prompt(
         log_f = open(log_path, "wb")
     except OSError:
         log_f = None
+    agy_cmd = shutil.which("agy") or "agy"
+    if sys.platform == "win32" and agy_cmd == "agy":
+        import win_ctrl
+
+        agy_cmd = win_ctrl._find_agy_exe()
+    popen_kwargs: dict[str, object] = {
+        "cwd": target_cwd,
+        "stdin": subprocess.DEVNULL,
+        "stdout": log_f if log_f is not None else subprocess.DEVNULL,
+        "stderr": subprocess.STDOUT if log_f is not None else subprocess.DEVNULL,
+        "env": env,
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+    else:
+        popen_kwargs["start_new_session"] = True
     try:
         proc = subprocess.Popen(
-            ["agy", "--conversation", conversation_id, f"--print={text}"],
-            cwd=target_cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=log_f if log_f is not None else subprocess.DEVNULL,
-            stderr=subprocess.STDOUT if log_f is not None else subprocess.DEVNULL,
-            env=env,
-            start_new_session=True,
+            [agy_cmd, "--conversation", conversation_id, f"--print={text}"],
+            **popen_kwargs,
         )
     except OSError:
         if log_f is not None:
@@ -427,6 +535,8 @@ def send_background_prompt(
 
 
 def capture_pane(window_id: str, lines: int = 35) -> str:
+    if use_windows_backend():
+        return ""
     res = _run_tmux("capture-pane", "-p", "-t", window_id, "-S", f"-{lines}")
     if res.returncode != 0:
         return ""
@@ -435,6 +545,8 @@ def capture_pane(window_id: str, lines: int = 35) -> str:
 
 def detect_waiting_prompt(window_id: str) -> bool:
     """Return True if the bottom of a tmux window shows a permission/confirmation prompt."""
+    if use_windows_backend():
+        return False
     text = capture_pane(window_id, lines=14)
     if not text:
         return False
@@ -447,15 +559,27 @@ def detect_waiting_prompt(window_id: str) -> bool:
 
 
 def detach_client() -> bool:
+    if use_windows_backend():
+        return False
     res = _run_tmux("detach-client")
     return res.returncode == 0
 
 
 def kill_server() -> None:
+    if use_windows_backend():
+        import win_ctrl
+
+        win_ctrl.kill_server()
+        return
     _run_tmux("kill-server")
 
 
 def get_launch_cwd() -> str:
+    if use_windows_backend():
+        env_cwd = os.environ.get("AGYM_LAUNCH_CWD", "")
+        if env_cwd and Path(env_cwd).is_dir():
+            return env_cwd
+        return os.getcwd()
     res = _run_tmux("show-option", "-gv", "@agym_launch_cwd")
     val = res.stdout.strip()
     if val and Path(val).is_dir():

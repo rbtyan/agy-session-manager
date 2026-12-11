@@ -13,8 +13,8 @@ SUPPORTED_LANGS = ("en", "zh")
 STRINGS: dict[str, dict[str, str]] = {
     "en": {
         "top_hint": "In session: ← (empty input) or Alt+← to return",
-        "top_hint_win_wt": "Windows Terminal tabs: Ctrl+Tab to switch back",
-        "top_hint_win_console": "Windows console mode: Enter focuses window, Alt+Tab to return",
+        "top_hint_win_wt": "In session: ← (empty input) / Alt+← to return",
+        "top_hint_win_console": "In session: ← (empty input) / Alt+← to return",
         "scope_all": "All Workspaces",
         "scope_ws": "Workspace: {path}",
         "active_count": "Active: {n}",
@@ -49,6 +49,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "[bold #38bdf8]/[/] Search  "
             "[bold #38bdf8]Tab[/] Scope  "
             "[bold #38bdf8]l[/] 中文  "
+            "[bold #38bdf8]u[/] Update  "
             "[bold #facc15]q[/] Quit"
         ),
         "quick_chat_placeholder": "Message to start a new session... (Enter)",
@@ -200,11 +201,22 @@ STRINGS: dict[str, dict[str, str]] = {
         "preview_live_hint_win": "[bold #4ade80]● Live Windows session (press Enter to focus)[/]",
         "notify_win_already_open": '"{title}" is already open in a Windows Terminal tab (switch with Ctrl+Tab)',
         "notify_win_live_msg_unsupported": "Live window messaging requires tmux; close the window or send to history sessions via agy -p",
+        "update_badge": "↑ Update (u)",
+        "confirm_update": (
+            "[bold #facc15]↑ Update available ({local} → {remote}):[/]  "
+            "[bold #4ade80]\\[u][/] Update now  [#cbd5e1]\\[Esc] Cancel[/]"
+        ),
+        "notify_update_checking": "Checking for updates...",
+        "notify_update_running": "Updating AGY Session Manager...",
+        "notify_update_up_to_date": "Already up to date ({ver})",
+        "notify_update_check_fail": "Update check failed: {err}",
+        "notify_update_ok": "Updated to {ver}! Restart agym to apply.",
+        "notify_update_fail": "Update failed: {err}",
     },
     "zh": {
         "top_hint": "Session 內：空白輸入按 ← 或 Alt+← 返回",
-        "top_hint_win_wt": "Windows Terminal 分頁模式：按 Ctrl+Tab 切換",
-        "top_hint_win_console": "獨立視窗模式：Enter 聚焦視窗、Alt+Tab 返回",
+        "top_hint_win_wt": "Session 內：空白輸入按 ← 或 Alt+← 返回",
+        "top_hint_win_console": "Session 內：空白輸入按 ← 或 Alt+← 返回",
         "scope_all": "全部 Workspace",
         "scope_ws": "工作目錄：{path}",
         "active_count": "執行中：{n}",
@@ -239,6 +251,7 @@ STRINGS: dict[str, dict[str, str]] = {
             "[bold #38bdf8]/[/] 搜尋  "
             "[bold #38bdf8]Tab[/] 範圍  "
             "[bold #38bdf8]l[/] EN  "
+            "[bold #38bdf8]u[/] 更新  "
             "[bold #facc15]q[/] 離開"
         ),
         "quick_chat_placeholder": "輸入訊息，按 Enter 開啟新對話...",
@@ -390,6 +403,17 @@ STRINGS: dict[str, dict[str, str]] = {
         "preview_live_hint_win": "[bold #4ade80]● Windows 執行中視窗（按 Enter 聚焦）[/]",
         "notify_win_already_open": '"{title}" 已在 Windows Terminal 分頁中開啟（請按 Ctrl+Tab 切換）',
         "notify_win_live_msg_unsupported": "對開啟中的互動視窗直接傳訊需要 tmux；請先關閉該視窗或對歷史 session 使用背景 agy -p 傳訊",
+        "update_badge": "↑ 有新版本 (u)",
+        "confirm_update": (
+            "[bold #facc15]↑ 發現新版本（{local} → {remote}）：[/]  "
+            "[bold #4ade80]\\[u][/] 立即更新  [#cbd5e1]\\[Esc] 取消[/]"
+        ),
+        "notify_update_checking": "正在檢查更新...",
+        "notify_update_running": "正在更新 AGY Session Manager...",
+        "notify_update_up_to_date": "目前已是最新版本（{ver}）",
+        "notify_update_check_fail": "檢查更新失敗：{err}",
+        "notify_update_ok": "已更新至 {ver}！請重新啟動 agym 套用新版。",
+        "notify_update_fail": "更新失敗：{err}",
     },
 }
 

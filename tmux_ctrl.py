@@ -192,9 +192,19 @@ def select_window(window_id: str, pane_id: str = "") -> bool:
 
 def select_manager() -> bool:
     if use_windows_backend():
-        return False
+        import win_ctrl
+
+        return win_ctrl.focus_manager()
     res = _run_tmux("select-window", "-t", f"{TMUX_SESSION}:{MANAGER_WINDOW}")
     return res.returncode == 0
+
+
+def register_manager_window() -> None:
+    """Register the Session Manager window/tab on Windows so sessions can jump back."""
+    if use_windows_backend():
+        import win_ctrl
+
+        win_ctrl.register_manager_window()
 
 
 def _spawn_conversation_window(

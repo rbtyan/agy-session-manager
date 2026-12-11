@@ -14,6 +14,7 @@ from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Container, Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.screen import ModalScreen
 from textual.suggester import Suggester
 from textual.widgets import Button, Input, Label, ListItem, ListView, Static, TextArea
@@ -21,10 +22,16 @@ from textual.widgets import Button, Input, Label, ListItem, ListView, Static, Te
 import data
 import i18n
 import tmux_ctrl
+import version
 from i18n import t
 
 SPINNER_RUNNING = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
 SPINNER_BG = ["◐", "◓", "◑", "◒"]
+
+
+def _mk(markup: str) -> Text:
+    """Parse Rich markup into a Text object so Textual never misparses trailing backslashes (e.g. D:\\[/])."""
+    return Text.from_markup(markup)
 
 
 def _path_sep_for(raw: str) -> str:
@@ -274,7 +281,7 @@ class QuickChatInput(Input):
 
 
 def _split_workspace_label(norm_path: str) -> tuple[str, str]:
-    """Return (folder_display_name, shortened_parent_path) for compact workspace rows."""
+    """Return (folder_display_name, shortened_full_path) for workspace rows."""
     if not norm_path:
         return (t("ws_no_workspace"), "")
     home = data.normalize_workspace_path(str(Path.home()))
@@ -287,7 +294,10 @@ def _split_workspace_label(norm_path: str) -> tuple[str, str]:
     parent_str = str(p.parent)
     if parent_str == norm_path:
         return (name, "")
-    return (name, data.shorten_path(parent_str, 24))
+    short_full = data.shorten_path(norm_path, 34)
+    if short_full == name:
+        return (name, "")
+    return (name, short_full)
 
 
 class KnownWorkspaceItem(ListItem):
@@ -309,7 +319,7 @@ class KnownWorkspaceItem(ListItem):
             self._text = f"{cur}{pin}[{name_style}]{escape(name)}[/]{parent_bit}{cnt_bit}"
 
     def compose(self) -> ComposeResult:
-        yield Static(self._text, markup=True)
+        yield Static(_mk(self._text))
 
 
 class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
@@ -404,7 +414,7 @@ class NewSessionModal(ModalScreen[Optional[tuple[str, str]]]):
     def _set_completion_hint(self, markup_text: Optional[str]) -> None:
         hint = self.query_one("#cwd-completions", Static)
         if markup_text:
-            hint.update(markup_text)
+            hint.update(_mk(markup_text))
             hint.add_class("visible")
         else:
             hint.update("")
@@ -621,7 +631,7 @@ class HandoverTargetItem(ListItem):
         self._text = f"[bold #ffffff]{escape(session.display_title)}[/] {tag} [#94a3b8]· {ws}[/]"
 
     def compose(self) -> ComposeResult:
-        yield Static(self._text, markup=True)
+        yield Static(_mk(self._text))
 
 
 class HandoverModal(ModalScreen[Optional[tuple[str, str]]]):
@@ -704,7 +714,7 @@ class SplitOptionItem(ListItem):
         self._text = markup_text
 
     def compose(self) -> ComposeResult:
-        yield Static(self._text, markup=True)
+        yield Static(_mk(self._text))
 
 
 class SplitTargetModal(ModalScreen[Optional[str]]):
@@ -859,7 +869,7 @@ class SessionListItem(ListItem):
 
     def render_row(self, frame: int) -> None:
         if self.section_header is not None:
-            self._label.update(f"[bold #cbd5e1]{escape(self.section_header)}[/]")
+            self._label.update(_mk(f"[bold #cbd5e1]{escape(self.section_header)}[/]"))
             return
 
         if self.workspace_group is not None:
@@ -896,7 +906,7 @@ class SessionListItem(ListItem):
             badges.append(f"[#cbd5e1]({g.total_count})[/]")
             badge_str = " ".join(badges)
             parent_bit = f"  [#94a3b8]{escape(parent_short)}[/]" if parent_short else ""
-            self._label.update(f"{chk}[bold #cbd5e1]{arrow}[/] {pin}{name_part}  {badge_str}{parent_bit}")
+            self._label.update(_mk(f"{chk}[bold #cbd5e1]{arrow}[/] {pin}{name_part}  {badge_str}{parent_bit}"))
             return
 
         indent = "  " if self.in_workspace_group else ""
@@ -913,14 +923,18 @@ class SessionListItem(ListItem):
                 tag = f"[#7dd3fc]{t('badge_new_window')}[/]"
             if self.in_workspace_group:
                 self._label.update(
-                    f"{indent}{icon} [bold #ffffff]{title}[/] {tag}\n"
-                    f"{indent}  [#94a3b8]{escape(w.window_name)}[/]"
+                    _mk(
+                        f"{indent}{icon} [bold #ffffff]{title}[/] {tag}\n"
+                        f"{indent}  [#94a3b8]{escape(w.window_name)}[/]"
+                    )
                 )
             else:
                 ws = data.shorten_path(w.cwd, 34)
                 self._label.update(
-                    f"{icon} [bold #ffffff]{title}[/] {tag}\n"
-                    f"  [#94a3b8]{escape(ws)}[/]"
+                    _mk(
+                        f"{icon} [bold #ffffff]{title}[/] {tag}\n"
+                        f"  [#94a3b8]{escape(ws)}[/]"
+                    )
                 )
             return
 
@@ -962,13 +976,17 @@ class SessionListItem(ListItem):
             meta_bits = [b for b in [badge, split_tag, rel, t("steps", n=s.step_count), ws] if b]
         meta_line = " [#64748b]·[/] ".join(meta_bits)
         self._label.update(
-            f"{indent}{chk}{prefix_str}{icon} {pin}[bold #ffffff]{title}[/]{agent_tag}\n"
-            f"{indent}{sub_indent}  [#cbd5e1]{meta_line}[/]"
+            _mk(
+                f"{indent}{chk}{prefix_str}{icon} {pin}[bold #ffffff]{title}[/]{agent_tag}\n"
+                f"{indent}{sub_indent}  [#cbd5e1]{meta_line}[/]"
+            )
         )
 
 
 class AgySessionManagerApp(App):
     """Interactive AGY Session Manager TUI."""
+
+    TITLE = "AGY Session Manager"
 
     CSS = """
     * {
@@ -1368,6 +1386,7 @@ class AgySessionManagerApp(App):
         Binding("left", "collapse_group", "Collapse", show=False),
         Binding("right", "expand_group", "Expand", show=False),
         Binding("l", "toggle_lang", "Lang", show=True),
+        Binding("u", "check_or_update", "Update", show=True),
         Binding("q", "quit_prompt", "Quit", show=True),
         Binding("escape", "clear_search", "Clear", show=False),
     ]
@@ -1388,7 +1407,7 @@ class AgySessionManagerApp(App):
         self._sessions: list[data.SessionInfo] = []
         self._workspace_groups: list[data.WorkspaceGroup] = []
         self.selected_ids: set[str] = set()
-        self._pending_mode: Optional[str] = None  # "delete" | "kill" | "quit" | None
+        self._pending_mode: Optional[str] = None  # "delete" | "kill" | "quit" | "update" | None
         self._pending_delete_targets: list[data.SessionInfo] = []
         self._pending_kill: Optional[tuple[str, str]] = None  # (window_id, pane_id)
         self._gen: int = 0  # bumped on every foreground refresh; stale poll results are dropped
@@ -1396,6 +1415,9 @@ class AgySessionManagerApp(App):
         self._search_timer = None
         self._rebuilding_list: bool = False
         self._last_jumped_waiting_wid: Optional[str] = None
+        self._version_info: version.VersionInfo = version.get_local_version_info()
+        self._update_status: Optional[version.UpdateStatus] = None
+        self._update_busy: bool = False
 
     @property
     def all_workspaces(self) -> bool:
@@ -1411,8 +1433,9 @@ class AgySessionManagerApp(App):
         return t("top_hint")
 
     def compose(self) -> ComposeResult:
+        ver_bit = f" [#94a3b8]v{escape(self._version_info.version)}[/]"
         with Horizontal(id="top-bar"):
-            yield Static("[#38bdf8]◈[/] [bold #f4f4f5]AGY Session Manager[/]", id="brand", markup=True)
+            yield Static(f"[#38bdf8]◈[/] [bold #ffffff]AGY Session Manager[/]{ver_bit}", id="brand", markup=True)
             yield Static("", id="scope-badge")
             yield Static(self._top_hint_text(), id="hint-badge")
         with Container(id="search-bar"):
@@ -1436,12 +1459,46 @@ class AgySessionManagerApp(App):
 
     def on_mount(self) -> None:
         self.ansi_color = True
+        tmux_ctrl.register_manager_window()
         self.query_one("#search-input", Input).can_focus = False
         self._update_quick_chat_bar()
         self._refresh_data(force=True)
         self.query_one("#session-list", ListView).focus()
         self.set_interval(0.12, self._tick_animation)
         self.set_interval(1.0, self._poll_data)
+        self._start_update_check(force=False, notify_result=False)
+
+    def _start_update_check(self, force: bool = False, notify_result: bool = False) -> None:
+        if self._update_busy:
+            return
+        self._update_busy = True
+
+        def _worker() -> None:
+            st = version.check_for_updates(force=force)
+
+            def _done() -> None:
+                self._update_busy = False
+                self._update_status = st
+                self._version_info = st.local
+                self._update_top_bar()
+                if notify_result:
+                    if st.error:
+                        self.notify(t("notify_update_check_fail", err=st.error), severity="warning")
+                    elif st.update_available:
+                        self._show_confirm(
+                            "update",
+                            t("confirm_update", local=st.local.short_label(), remote=st.remote_short),
+                            danger=False,
+                        )
+                    else:
+                        self.notify(t("notify_update_up_to_date", ver=st.local.short_label()), severity="information")
+
+            try:
+                self.call_from_thread(_done)
+            except Exception:
+                self._update_busy = False
+
+        self.run_worker(_worker, thread=True, group="update-check")
 
     def _tick_animation(self) -> None:
         if not self.is_running:
@@ -1585,7 +1642,7 @@ class AgySessionManagerApp(App):
     def _update_quick_chat_bar(self) -> None:
         bar = self.query_one("#quick-chat-bar", Container)
         target_cwd = self._target_workspace_cwd(allow_missing=False)
-        bar.border_title = escape(data.shorten_path(target_cwd, 60))
+        bar.border_title = Content(data.shorten_path(target_cwd, 60))
 
     def _update_top_bar(self) -> None:
         scope_el = self.query_one("#scope-badge", Static)
@@ -1606,14 +1663,19 @@ class AgySessionManagerApp(App):
         else:
             sel_part = ""
         active_part = f"[#cbd5e1]{t('active_count', n=active_cnt)}[/]"
+        upd_part = (
+            f"  [bold #facc15]{t('update_badge')}[/]"
+            if (self._update_status is not None and self._update_status.update_available)
+            else ""
+        )
         if self.scope_workspace is None:
             scope_el.update(
-                f"[bold #4ade80]{t('scope_all')}[/]  {active_part}{group_part}{tree_part}{wait_part}{sel_part}"
+                _mk(f"[bold #4ade80]{t('scope_all')}[/]  {active_part}{group_part}{tree_part}{wait_part}{sel_part}{upd_part}")
             )
         else:
             short = data.shorten_path(self.scope_workspace, 28)
             scope_el.update(
-                f"[bold #7dd3fc]{escape(t('scope_ws', path=short))}[/]  {active_part}{group_part}{tree_part}{wait_part}{sel_part}"
+                _mk(f"[bold #7dd3fc]{escape(t('scope_ws', path=short))}[/]  {active_part}{group_part}{tree_part}{wait_part}{sel_part}{upd_part}")
             )
 
     def _refresh_data(self, force: bool = False, select_key: Optional[str] = None) -> None:
@@ -1888,10 +1950,12 @@ class AgySessionManagerApp(App):
                 total=g.total_count,
             )
             hdr.update(
-                f"[bold #7dd3fc]📁 {escape(name)}[/]\n"
-                f"{status_line}"
-                f"[#94a3b8]{t('lbl_dir')}[/] [#f8fafc]{escape(path_disp)}[/]\n"
-                f"[#cbd5e1]{summary_line}[/]"
+                _mk(
+                    f"[bold #7dd3fc]📁 {escape(name)}[/]\n"
+                    f"{status_line}"
+                    f"[#94a3b8]{t('lbl_dir')}[/] [#f8fafc]{escape(path_disp)}[/]\n"
+                    f"[#cbd5e1]{summary_line}[/]"
+                )
             )
             out = Text()
             out.append(t("preview_ws_actions_title") + "\n", style="bold #38bdf8")
@@ -1929,10 +1993,12 @@ class AgySessionManagerApp(App):
             w = item.unlinked_window
             live_hint = t("preview_live_hint_win") if tmux_ctrl.use_windows_backend() else t("preview_live_hint")
             hdr.update(
-                f"[bold #7dd3fc]{escape(w.title or w.window_name)}[/]\n"
-                f"[#94a3b8]{t('lbl_window')}[/] [#f8fafc]{escape(w.window_name)}[/]  "
-                f"[#94a3b8]{t('lbl_dir')}[/] [#f8fafc]{escape(w.cwd)}[/]\n"
-                f"{live_hint}"
+                _mk(
+                    f"[bold #7dd3fc]{escape(w.title or w.window_name)}[/]\n"
+                    f"[#94a3b8]{t('lbl_window')}[/] [#f8fafc]{escape(w.window_name)}[/]  "
+                    f"[#94a3b8]{t('lbl_dir')}[/] [#f8fafc]{escape(w.cwd)}[/]\n"
+                    f"{live_hint}"
+                )
             )
             pane_text = tmux_ctrl.capture_pane(w.pane_id or w.window_id, lines=40)
             body.update(Text(pane_text or t("preview_empty_screen"), style="#cbd5e1"))
@@ -1961,10 +2027,12 @@ class AgySessionManagerApp(App):
             parent_line = f"\n[#94a3b8]{t('lbl_parent')}[/] [#f8fafc]{escape(s.parent_conversation_id[:8])}[/]{agent_bit}"
 
         hdr.update(
-            f"[bold #ffffff]{escape(s.display_title)}[/]\n"
-            f"{status_label}  [#cbd5e1]·  {t('steps', n=s.step_count)}  ·  {rel}[/]\n"
-            f"[#94a3b8]{t('lbl_dir')}[/] [#f8fafc]{escape(s.workspace_path or '(none)')}[/]\n"
-            f"[#94a3b8]{t('lbl_id')}[/]  [#cbd5e1]{escape(s.conversation_id)}[/]{parent_line}"
+            _mk(
+                f"[bold #ffffff]{escape(s.display_title)}[/]\n"
+                f"{status_label}  [#cbd5e1]·  {t('steps', n=s.step_count)}  ·  {rel}[/]\n"
+                f"[#94a3b8]{t('lbl_dir')}[/] [#f8fafc]{escape(s.workspace_path or '(none)')}[/]\n"
+                f"[#94a3b8]{t('lbl_id')}[/]  [#cbd5e1]{escape(s.conversation_id)}[/]{parent_line}"
+            )
         )
 
         if s.state_kind == "waiting" and s.tmux_window_id:
@@ -2075,7 +2143,8 @@ class AgySessionManagerApp(App):
                 self.notify(t("notify_open_ext", title=s.display_title), severity="warning")
                 return
             if s.tmux_window_id and tmux_ctrl.backend_kind() == "windows_wt":
-                self.notify(t("notify_win_already_open", title=s.display_title), severity="information")
+                if not tmux_ctrl.select_window(s.tmux_window_id, s.tmux_pane_id or ""):
+                    self.notify(t("notify_win_already_open", title=s.display_title), severity="information")
                 return
             cwd = s.workspace_path or self.launch_cwd
             if not s.tmux_window_id and s.workspace_path and not Path(s.workspace_path).is_dir():
@@ -2826,6 +2895,63 @@ class AgySessionManagerApp(App):
     @on(Input.Submitted, "#search-input")
     def _on_search_submit(self) -> None:
         self.query_one("#session-list", ListView).focus()
+
+    def action_check_or_update(self) -> None:
+        if self._pending_mode == "update":
+            self._clear_confirm()
+            if self._update_busy:
+                return
+            self._update_busy = True
+            self.notify(t("notify_update_running"), severity="information")
+
+            def _worker() -> None:
+                ok, msg, changed = version.run_update()
+                new_info = version.get_local_version_info()
+
+                def _done() -> None:
+                    self._update_busy = False
+                    self._version_info = new_info
+                    if ok:
+                        self._update_status = version.UpdateStatus(
+                            local=new_info,
+                            remote_commit=new_info.full_commit,
+                            update_available=False,
+                            checked_at=time.time(),
+                        )
+                        self._update_top_bar()
+                        if changed:
+                            self.notify(t("notify_update_ok", ver=new_info.short_label()), severity="information", timeout=10)
+                        else:
+                            self.notify(t("notify_update_up_to_date", ver=new_info.short_label()), severity="information")
+                    else:
+                        first_line = msg.splitlines()[0] if msg else "unknown error"
+                        self.notify(t("notify_update_fail", err=first_line), severity="error", timeout=10)
+
+                try:
+                    self.call_from_thread(_done)
+                except Exception:
+                    self._update_busy = False
+
+            self.run_worker(_worker, thread=True, group="update-run")
+            return
+
+        if self._pending_mode is not None:
+            self._clear_confirm()
+
+        if self._update_status is not None and self._update_status.update_available:
+            self._show_confirm(
+                "update",
+                t(
+                    "confirm_update",
+                    local=self._update_status.local.short_label(),
+                    remote=self._update_status.remote_short,
+                ),
+                danger=False,
+            )
+            return
+
+        self.notify(t("notify_update_checking"), severity="information")
+        self._start_update_check(force=True, notify_result=True)
 
     def action_toggle_lang(self) -> None:
         if self._pending_mode is not None:

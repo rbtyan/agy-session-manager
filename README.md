@@ -72,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\agy-sess
 2. Creates an isolated `.venv` and installs `textual`
 3. Creates `agym.cmd` in `%USERPROFILE%\.local\bin` and adds it to your User `PATH`
 
-> **Note on Windows**: Native Windows uses Windows Terminal tabs / split panes (or standalone console windows) instead of `tmux`. Returning to the manager uses `Ctrl+Tab` (Windows Terminal) or `Alt+Tab` (console windows). Live pane text capture and injecting text (`m`/`c`) directly into an already-open interactive window require `tmux`; sending messages/handovers to history sessions via background `agy --print` works natively on Windows.
+> **Note on Windows**: Native Windows uses Windows Terminal tabs / split panes (or standalone console windows) wrapped in a native Win32 ConPTY proxy so pressing **`←`** on an empty prompt (or **`Alt+←`** anytime) returns directly to the Session Manager just like on Linux/macOS. Live pane text capture and injecting text (`m`/`c`) directly into an already-open interactive window require `tmux`; sending messages/handovers to history sessions via background `agy --print` works natively on Windows.
 
 ### Update
 
@@ -103,6 +103,8 @@ rm -rf ~/.local/share/agy-session-manager
 | :--- | :--- |
 | `agym` | Launch (or re-attach to) the interactive Session Manager TUI |
 | `agym -l` / `--list` | List recent 25 sessions and states in plain text |
+| `agym -v` / `--version` | Show installed version, git commit, branch, and active backend |
+| `agym update` | Pull latest fast-forward updates and sync `.venv` dependencies (`--check` to check only) |
 | `agym kill` | Stop the background `agym` tmux server and all managed windows |
 | `agym -h` / `--help` | Show CLI help |
 
@@ -111,6 +113,7 @@ rm -rf ~/.local/share/agy-session-manager
 | Variable | Description |
 | :--- | :--- |
 | `AGYM_LANG=en\|zh` | Override auto-detected UI language (`en` or `zh`) |
+| `AGYM_NO_UPDATE_CHECK=1` | Disable automatic background update checks in TUI |
 | `AGYM_WIN_TERMINAL=auto\|wt\|console` | Windows only: force Windows Terminal tabs (`wt`), standalone console windows (`console`), or auto-detect (`auto`, default) |
 
 ### Keyboard Shortcuts
@@ -144,6 +147,7 @@ rm -rf ~/.local/share/agy-session-manager
 | **`/`** | Open search bar (title, workspace, and FTS5 full-text; auto-expands matching groups); `Esc` to clear & close |
 | **`Tab`** | Toggle `All Workspaces` / `Highlighted Workspace` |
 | **`l`** | Toggle UI language live between English and Traditional Chinese |
+| **`u`** | Check for updates (shows confirm bar when a newer commit is available; press **`u`** again to update) |
 | **`q`** | Exit prompt: **`q`** to detach (keep running), **`k`** to stop all & exit, `Esc` to cancel |
 | **`Esc`** | Cancel confirm bar → close search bar → clear multi-selection |
 

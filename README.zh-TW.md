@@ -72,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\agy-sess
 2. 在專案目錄內建立獨立 `.venv` 並安裝 `textual`
 3. 在 `%USERPROFILE%\.local\bin` 建立 `agym.cmd` 啟動器，並自動加入使用者 `PATH`
 
-> **Windows 說明**：原生 Windows 使用 Windows Terminal 分頁／並排（或獨立主控台視窗）取代 `tmux`。切換回 Manager 請使用 `Ctrl+Tab`（Windows Terminal）或 `Alt+Tab`（獨立視窗）。即時擷取終端畫面與直接往開啟中的互動視窗貼入訊息（`m`/`c`）需依賴 `tmux`；對歷史 session 透過背景 `agy --print` 傳訊與上下文轉交則在 Windows 上完整支援。
+> **Windows 說明**：原生 Windows 使用 Windows Terminal 分頁／並排（或獨立主控台視窗），並透過原生 Win32 ConPTY 代理讓您在對話空白輸入框按 **`←`**（或任意時刻按 **`Alt+←`**）即可直接切回 Session Manager，與 Linux/macOS 體驗一致。即時擷取終端畫面與直接往開啟中的互動視窗貼入訊息（`m`/`c`）需依賴 `tmux`；對歷史 session 透過背景 `agy --print` 傳訊與上下文轉交則在 Windows 上完整支援。
 
 ### 更新版本
 
@@ -103,6 +103,8 @@ rm -rf ~/.local/share/agy-session-manager
 | :--- | :--- |
 | `agym` | 啟動（或重新連線到）互動式 Session Manager TUI |
 | `agym -l` / `--list` | 以純文字快速列出最近 25 個 sessions 與狀態 |
+| `agym -v` / `--version` | 顯示版本號、git commit、分支與目前使用的後端 |
+| `agym update` | 拉取最新版本並同步 `.venv` 相依套件（加 `--check` 僅檢查不更新） |
 | `agym kill` | 關閉背景 `agym` tmux server 與所有託管的 session 視窗 |
 | `agym -h` / `--help` | 顯示說明 |
 
@@ -111,6 +113,7 @@ rm -rf ~/.local/share/agy-session-manager
 | 變數 | 說明 |
 | :--- | :--- |
 | `AGYM_LANG=en\|zh` | 覆寫自動偵測的介面語系（`en` 或 `zh`） |
+| `AGYM_NO_UPDATE_CHECK=1` | 停用 TUI 啟動時的背景自動更新檢查 |
 | `AGYM_WIN_TERMINAL=auto\|wt\|console` | 僅 Windows：指定使用 Windows Terminal 分頁 (`wt`)、獨立主控台視窗 (`console`) 或自動偵測 (`auto`，預設) |
 
 ### 快捷鍵一覽
@@ -144,6 +147,7 @@ rm -rf ~/.local/share/agy-session-manager
 | **`/`** | 開啟搜尋列（支援標題、目錄與 FTS5 全文檢索，自動展開命中群組），`Esc` 清除並關閉 |
 | **`Tab`** | 切換「全部 Workspace / 僅目前聚焦的工作目錄」 |
 | **`l`** | 即時切換介面語系（英文 / 繁體中文，並自動記憶偏好） |
+| **`u`** | 檢查並更新版本（有新版本時顯示確認列，再按一次 **`u`** 立即更新） |
 | **`q`** | 離開確認列：再按 **`q`** Detach 保持背景續跑、按 **`k`** 全部關閉並離開、`Esc` 取消 |
 | **`Esc`** | 依序取消確認列 → 關閉搜尋列 → 清除多選勾選 |
 

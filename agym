@@ -63,10 +63,12 @@ case "${1:-}" in
 agym - AGY Session Manager
 
 Usage:
-  agym              Open (or re-attach to) the interactive Session Manager TUI
-  agym -l, --list   List recent AGY sessions in plain text
-  agym kill         Stop the background agym tmux server and all managed sessions
-  agym -h, --help   Show this help
+  agym                  Open (or re-attach to) the interactive Session Manager TUI
+  agym -l, --list       List recent AGY sessions in plain text
+  agym -v, --version    Show version and git commit info
+  agym update [--check] Pull latest updates (or --check only)
+  agym kill             Stop the background agym tmux server and all managed sessions
+  agym -h, --help       Show this help
 
 Shortcuts inside an agy session:
   ← (empty input)   Return to Session Manager (passes through normally when typing)
@@ -92,12 +94,23 @@ Shortcuts inside Session Manager:
   /                 Search sessions (title, workspace, and FTS5 full-text)
   Tab               Toggle All Workspaces / Highlighted Workspace
   l                 Toggle UI language (English / Traditional Chinese; auto-detected by default)
+  u                 Check for / install updates
   q                 Exit prompt: q = detach (keep running), k = close all & exit, Esc = cancel
 
 Environment:
-  AGYM_LANG=en|zh   Override auto-detected UI language
+  AGYM_LANG=en|zh         Override auto-detected UI language
+  AGYM_NO_UPDATE_CHECK=1  Disable automatic background update checks
 EOF
     exit 0
+    ;;
+  -v|--version|version)
+    "$VENV_PY" "$APP_DIR/agym_cli.py" --version
+    exit $?
+    ;;
+  update|--update|upgrade)
+    shift
+    "$VENV_PY" "$APP_DIR/agym_cli.py" update "$@"
+    exit $?
     ;;
   -l|--list)
     "$VENV_PY" -c "

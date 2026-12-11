@@ -99,30 +99,49 @@ class SessionInfo:
         return "history"
 
 
+def _parse_single_uri(uri: str) -> str:
+    uri = (uri or "").strip()
+    if not uri:
+        return ""
+    if uri.startswith("file://"):
+        rest = urllib.parse.unquote(uri[len("file://") :])
+        if rest.lower().startswith("localhost/"):
+            rest = rest[len("localhost") :]
+        if re.match(r"^/[A-Za-z]:(?:[\\/]|$)", rest):
+            rest = rest[1:]
+            if len(rest) == 2 and rest[1] == ":":
+                rest += "\\" if os.name == "nt" else "/"
+            return _normalize_win_drive(os.path.normpath(rest)) if os.name == "nt" else rest
+        if os.name == "nt":
+            if re.match(r"^[A-Za-z]:(?:[\\/]|$)", rest):
+                if len(rest) == 2 and rest[1] == ":":
+                    rest += "\\"
+                return _normalize_win_drive(os.path.normpath(rest))
+            if rest and not rest.startswith("/") and "/" in rest:
+                return os.path.normpath("\\\\" + rest.lstrip("/"))
+        return rest
+    return uri
+
+
 def parse_workspace_uri(raw: str) -> str:
     if not raw:
         return ""
+    text = raw.strip()
+    if not text:
+        return ""
     try:
-        items = json.loads(raw)
-        if isinstance(items, list) and items:
-            uri = str(items[0])
-            if uri.startswith("file://"):
-                rest = urllib.parse.unquote(uri[len("file://") :])
-                if rest.lower().startswith("localhost/"):
-                    rest = rest[len("localhost") :]
-                if re.match(r"^/[A-Za-z]:(?:[\\/]|$)", rest):
-                    rest = rest[1:]
-                    return _normalize_win_drive(os.path.normpath(rest)) if os.name == "nt" else rest
-                if os.name == "nt":
-                    if re.match(r"^[A-Za-z]:(?:[\\/]|$)", rest):
-                        return _normalize_win_drive(os.path.normpath(rest))
-                    if rest and not rest.startswith("/") and "/" in rest:
-                        return os.path.normpath("\\\\" + rest.lstrip("/"))
-                return rest
-            return uri
+        items = json.loads(text)
+        if isinstance(items, list):
+            for item in items:
+                parsed = _parse_single_uri(str(item or ""))
+                if parsed:
+                    return parsed
+            return ""
+        if isinstance(items, str):
+            return _parse_single_uri(items)
     except Exception:
         pass
-    return raw
+    return _parse_single_uri(text)
 
 
 def parse_timestamp(ts_str: str) -> float:
@@ -168,8 +187,15 @@ def format_relative_time(ts: float) -> str:
 
 def _normalize_win_drive(p: str) -> str:
     if os.name == "nt" and len(p) >= 2 and p[1] == ":" and p[0].isalpha():
-        return p[0].upper() + p[1:]
+        fixed = p[0].upper() + p[1:]
+        if len(fixed) == 2:
+            fixed += "\\"
+        return fixed
     return p
+
+
+def _path_key(norm_path: str) -> str:
+    return os.path.normcase(norm_path) if norm_path else ""
 
 
 def normalize_workspace_path(path: str) -> str:
@@ -177,6 +203,8 @@ def normalize_workspace_path(path: str) -> str:
     raw = (path or "").strip()
     if not raw:
         return ""
+    if os.name == "nt" and len(raw) == 2 and raw[1] == ":" and raw[0].isalpha():
+        raw = raw[0].upper() + ":\\"
     expanded = os.path.expanduser(raw)
     try:
         if os.path.exists(expanded):
@@ -204,12 +232,23 @@ def shorten_path(path: str, max_len: int = 36) -> str:
         path = "~" + path[len(home) :]
     if len(path) <= max_len:
         return path
+    # Preserve UNC server prefix (e.g. \\wsl.localhost\...\tail)
+    if path.startswith("\\\\"):
+        unc_parts = [p for p in path[2:].split("\\") if p]
+        if len(unc_parts) >= 3:
+            prefix = f"\\\\{unc_parts[0]}"
+            tail = "\\".join(unc_parts[-2:])
+            cand = f"{prefix}\\...\\{tail}"
+            if len(cand) <= max_len:
+                return cand
+        return "..." + path[-(max_len - 3) :]
     parts = re.split(r"[\\/]", path)
     if len(parts) <= 3:
         return "..." + path[-(max_len - 3) :]
     tail = sep.join(parts[-2:])
-    if len(tail) + 4 <= max_len:
-        return f"{parts[0]}{sep}...{sep}{tail}"
+    cand = f"{parts[0]}{sep}...{sep}{tail}"
+    if len(cand) <= max_len:
+        return cand
     return "..." + path[-(max_len - 3) :]
 
 
@@ -855,23 +894,26 @@ def group_sessions_by_workspace(
     include_empty_pinned: bool = True,
 ) -> list[WorkspaceGroup]:
     """Group sessions and unlinked tmux windows by normalized workspace directory."""
-    pinned_set = {normalize_workspace_path(p) for p in (pinned_workspaces or set()) if p and p.strip()}
+    pinned_list = [normalize_workspace_path(p) for p in (pinned_workspaces or set()) if p and p.strip()]
+    pinned_keys = {_path_key(p) for p in pinned_list}
     norm_launch = normalize_workspace_path(launch_cwd) if launch_cwd else ""
+    launch_key = _path_key(norm_launch)
 
-    groups_by_path: dict[str, WorkspaceGroup] = {}
+    groups_by_key: dict[str, WorkspaceGroup] = {}
 
     def _get_group(raw_path: str) -> WorkspaceGroup:
         norm = normalize_workspace_path(raw_path)
-        g = groups_by_path.get(norm)
+        key = _path_key(norm)
+        g = groups_by_key.get(key)
         if g is None:
             g = WorkspaceGroup(
                 norm_path=norm,
                 display_path=raw_path.strip() or norm,
-                pinned=(norm in pinned_set) if norm else False,
+                pinned=(key in pinned_keys) if key else False,
                 exists=(os.path.isdir(norm) if norm else False),
-                is_launch_cwd=(bool(norm_launch) and norm == norm_launch),
+                is_launch_cwd=(bool(launch_key) and key == launch_key),
             )
-            groups_by_path[norm] = g
+            groups_by_key[key] = g
         return g
 
     for s in sessions:
@@ -881,11 +923,12 @@ def group_sessions_by_workspace(
         _get_group(str(getattr(w, "cwd", "") or "")).unlinked_windows.append(w)
 
     if include_empty_pinned:
-        for p in pinned_set:
-            if p and p not in groups_by_path:
+        for p in pinned_list:
+            key = _path_key(p)
+            if key and key not in groups_by_key:
                 _get_group(p)
 
-    groups = list(groups_by_path.values())
+    groups = list(groups_by_key.values())
     for g in groups:
         g.sessions.sort(
             key=lambda s: (
@@ -918,7 +961,9 @@ def list_known_workspaces(
 ) -> list[WorkspaceSummary]:
     """Return known workspaces aggregated from AGY history, pins, and current/extra paths."""
     pinned_set = get_pinned_workspaces()
+    pinned_keys = {_path_key(p) for p in pinned_set}
     norm_current = normalize_workspace_path(current_cwd) if current_cwd else ""
+    current_key = _path_key(norm_current)
 
     summaries: dict[str, WorkspaceSummary] = {}
 
@@ -928,14 +973,15 @@ def list_known_workspaces(
             return None
         if only_existing and not os.path.isdir(norm):
             return None
-        item = summaries.get(norm)
+        key = _path_key(norm)
+        item = summaries.get(key)
         if item is None:
             item = WorkspaceSummary(
                 norm_path=norm,
-                pinned=(norm in pinned_set),
-                is_current=(bool(norm_current) and norm == norm_current),
+                pinned=(key in pinned_keys),
+                is_current=(bool(current_key) and key == current_key),
             )
-            summaries[norm] = item
+            summaries[key] = item
         return item
 
     conn = _connect_ro()

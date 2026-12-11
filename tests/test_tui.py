@@ -57,6 +57,8 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
         conn.executescript(SCHEMA)
         conn.commit()
         conn.close()
+        self._orig_no_upd = os.environ.get("AGYM_NO_UPDATE_CHECK")
+        os.environ["AGYM_NO_UPDATE_CHECK"] = "1"
         i18n.set_lang("en", persist=False)
 
         self.ws_a = self.root / "alpha"
@@ -70,6 +72,10 @@ class WorkspaceTuiTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         for name, val in self._saved.items():
             setattr(data, name, val)
+        if self._orig_no_upd is None:
+            os.environ.pop("AGYM_NO_UPDATE_CHECK", None)
+        else:
+            os.environ["AGYM_NO_UPDATE_CHECK"] = self._orig_no_upd
         i18n.reset_cached_lang()
         self._tmp.cleanup()
 

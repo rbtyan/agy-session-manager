@@ -16,10 +16,16 @@ HELP_TEXT = """\
 agym - AGY Session Manager
 
 Usage:
-  agym              Open the interactive Session Manager TUI
-  agym -l, --list   List recent AGY sessions in plain text
-  agym kill         Stop all managed AGY session windows/tabs
-  agym -h, --help   Show this help
+  agym                  Open the interactive Session Manager TUI
+  agym -l, --list       List recent AGY sessions in plain text
+  agym -v, --version    Show version and git commit info
+  agym update [--check] Pull latest updates (or --check only)
+  agym kill             Stop all managed AGY session windows/tabs
+  agym -h, --help       Show this help
+
+Shortcuts inside an agy session:
+  ← (empty input)       Return to Session Manager (passes through normally when typing)
+  Alt+←                 Return to Session Manager (instant, anytime)
 
 Shortcuts inside Session Manager:
   Enter             Open / resume / focus session (or expand / collapse workspace group)
@@ -41,10 +47,12 @@ Shortcuts inside Session Manager:
   /                 Search sessions (title, workspace, and FTS5 full-text)
   Tab               Toggle All Workspaces / Highlighted Workspace
   l                 Toggle UI language (English / Traditional Chinese; auto-detected by default)
+  u                 Check for / install updates
   q                 Exit prompt: q = leave sessions running, k = close all & exit, Esc = cancel
 
 Environment:
   AGYM_LANG=en|zh                 Override auto-detected UI language
+  AGYM_NO_UPDATE_CHECK=1          Disable automatic background update checks
   AGYM_WIN_TERMINAL=auto|wt|console
                                   Windows session mode: auto (WT tabs inside Windows Terminal,
                                   console windows otherwise), wt, or console
@@ -84,6 +92,35 @@ def main(argv: list[str] | None = None) -> int:
     if cmd in ("-h", "--help"):
         print(HELP_TEXT, end="")
         return 0
+
+    if cmd in ("-v", "--version", "version"):
+        import tmux_ctrl
+        import version
+
+        info = version.get_local_version_info()
+        print(f"agym {info.full_label()} [{tmux_ctrl.backend_kind()}]")
+        return 0
+
+    if cmd in ("update", "--update", "upgrade"):
+        import version
+
+        check_only = "--check" in args[1:] or "-c" in args[1:]
+        if check_only:
+            st = version.check_for_updates(force=True)
+            if st.error:
+                print(f"agym {st.local.full_label()} — update check failed: {st.error}", file=sys.stderr)
+                return 1
+            if st.update_available:
+                print(
+                    f"Update available: {st.local.short_label()} -> {st.remote_short}\n"
+                    "Run 'agym update' to install."
+                )
+            else:
+                print(f"Already up to date: {st.local.full_label()}")
+            return 0
+        ok, msg, _changed = version.run_update()
+        print(msg, file=(sys.stdout if ok else sys.stderr))
+        return 0 if ok else 1
 
     if cmd in ("-l", "--list"):
         import data

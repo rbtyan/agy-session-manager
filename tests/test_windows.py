@@ -13,10 +13,12 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from textual.content import Content  # noqa: E402
 import agym_cli  # noqa: E402
 import data  # noqa: E402
 import tmux_ctrl  # noqa: E402
 import tui  # noqa: E402
+import version  # noqa: E402
 import win_ctrl  # noqa: E402
 
 
@@ -25,21 +27,56 @@ class WindowsPathAndUriTests(unittest.TestCase):
         raw_upper = '["file:///D:/github/agy-session-manager"]'
         raw_encoded = '["file:///d%3A/github/my%20repo"]'
         raw_localhost = '["file://localhost/C:/Users/rbt/proj"]'
+        self.assertEqual(data.parse_workspace_uri("[]"), "")
+        self.assertEqual(data.parse_workspace_uri('["", ""]'), "")
         if os.name == "nt":
             self.assertEqual(data.parse_workspace_uri(raw_upper), r"D:\github\agy-session-manager")
             self.assertEqual(data.parse_workspace_uri(raw_encoded), r"D:\github\my repo")
             self.assertEqual(data.parse_workspace_uri(raw_localhost), r"C:\Users\rbt\proj")
+            self.assertEqual(data.parse_workspace_uri('["file:///d:"]'), "D:\\")
+            self.assertEqual(data.normalize_workspace_path("d:"), "D:\\")
         else:
             self.assertEqual(data.parse_workspace_uri(raw_upper), "D:/github/agy-session-manager")
             self.assertEqual(data.parse_workspace_uri(raw_encoded), "d:/github/my repo")
             self.assertEqual(data.parse_workspace_uri(raw_localhost), "C:/Users/rbt/proj")
 
-    def test_shorten_path_backslashes(self) -> None:
+    def test_shorten_path_backslashes_and_unc(self) -> None:
         long_win = r"D:\very\deeply\nested\workspace\project_alpha\sub_module"
         short = data.shorten_path(long_win, max_len=36)
         self.assertLessEqual(len(short), 36)
         self.assertIn("sub_module", short)
         self.assertTrue(short.startswith("D:\\...\\"))
+
+        unc = r"\\wsl.localhost\Ubuntu\home\rbt\projects\my_app"
+        short_unc = data.shorten_path(unc, max_len=36)
+        self.assertLessEqual(len(short_unc), 36)
+        self.assertTrue(short_unc.startswith("\\\\wsl.localhost\\...\\"))
+        self.assertIn("my_app", short_unc)
+
+    def test_markup_helper_no_trailing_backslash_tag_leak(self) -> None:
+        # Regression: Textual Content.from_markup turns `[color]D:\\[/]` into literal `D:\[/]`
+        drive_root = "D:\\"
+        rendered = Content.from_rich_text(tui._mk(f"[#94a3b8]{tui.escape(drive_root)}[/]"))
+        self.assertEqual(rendered.plain, "D:\\")
+        self.assertNotIn("[/]", rendered.plain)
+
+    def test_split_workspace_label_shows_full_path(self) -> None:
+        if os.name == "nt":
+            self.assertEqual(tui._split_workspace_label(r"D:\github"), ("github", r"D:\github"))
+            self.assertEqual(tui._split_workspace_label("D:\\"), ("D:\\", ""))
+            self.assertEqual(
+                tui._split_workspace_label(r"D:\github\agy-session-manager"),
+                ("agy-session-manager", r"D:\github\agy-session-manager"),
+            )
+
+    def test_windows_case_insensitive_workspace_grouping(self) -> None:
+        if os.name != "nt":
+            return
+        s1 = data.SessionInfo("c1", "A", "", 1, "", 100.0, r"D:\NoSuchDir\Proj", "CASCADE_RUN_STATUS_IDLE", False)
+        s2 = data.SessionInfo("c2", "B", "", 1, "", 200.0, r"d:\nosuchdir\proj", "CASCADE_RUN_STATUS_IDLE", False)
+        groups = data.group_sessions_by_workspace([s1, s2])
+        self.assertEqual(len(groups), 1)
+        self.assertEqual(groups[0].total_count, 2)
 
     def test_list_dir_completions_windows_style(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -115,6 +152,127 @@ class WinCtrlUnitTests(unittest.TestCase):
 
     def test_cli_help_exits_zero(self) -> None:
         self.assertEqual(agym_cli.main(["--help"]), 0)
+
+    def test_cli_version_exits_zero(self) -> None:
+        self.assertEqual(agym_cli.main(["--version"]), 0)
+
+    def test_empty_prompt_detection_matches_double_left_rules(self) -> None:
+        border = "────────────────────────────────────────"
+        # Bare '>' inside prompt box at col 2 -> empty
+        self.assertTrue(win_ctrl.is_empty_prompt_lines(2, 10, border, ">   ", border))
+        # Styled dim placeholder -> empty
+        ansi_dim = "\x1b[2mAccept-edits mode: type a message\x1b[0m"
+        self.assertTrue(
+            win_ctrl.is_empty_prompt_lines(
+                2, 10, border, "> Accept-edits mode: type a message", border, recent_ansi=ansi_dim
+            )
+        )
+        # Muted RGB placeholder -> empty
+        ansi_gray = "\x1b[38;2;120;120;130mAsk anything...\x1b[0m"
+        self.assertTrue(
+            win_ctrl.is_empty_prompt_lines(
+                2, 10, border, "> Ask anything...", border, recent_ansi=ansi_gray
+            )
+        )
+        # Fallback dark-gray console attribute -> empty
+        self.assertTrue(
+            win_ctrl.is_empty_prompt_lines(
+                2, 10, border, "> Placeholder", border, recent_ansi="", col2_attr=0x08
+            )
+        )
+        # Typed user text (no dim SGR, normal bright attribute) -> NOT empty
+        self.assertFalse(
+            win_ctrl.is_empty_prompt_lines(
+                2, 10, border, "> hello world", border, recent_ansi="\x1b[0m> hello world", col2_attr=0x07
+            )
+        )
+        # Slash command -> NOT empty
+        self.assertFalse(
+            win_ctrl.is_empty_prompt_lines(
+                2, 10, border, "> /help", border, recent_ansi="\x1b[2m/help"
+            )
+        )
+        # Cursor past prompt start -> NOT empty
+        self.assertFalse(win_ctrl.is_empty_prompt_lines(5, 10, border, "> ", border))
+        # Missing horizontal box borders -> NOT empty
+        self.assertFalse(win_ctrl.is_empty_prompt_lines(2, 10, "plain text", "> ", "plain text"))
+
+
+class VersionAndUpdateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self._orig_cache = version.UPDATE_CACHE_PATH
+        version.UPDATE_CACHE_PATH = Path(self._tmp.name) / "update_check.json"
+
+    def tearDown(self) -> None:
+        version.UPDATE_CACHE_PATH = self._orig_cache
+        self._tmp.cleanup()
+
+    def test_local_version_info_formats(self) -> None:
+        info = version.get_local_version_info()
+        self.assertEqual(info.version, version.APP_VERSION)
+        self.assertIn(f"v{version.APP_VERSION}", info.short_label())
+        self.assertIn(f"v{version.APP_VERSION}", info.full_label())
+
+    def test_check_for_updates_detects_remote_ahead_and_uses_cache(self) -> None:
+        fake_local = version.VersionInfo(
+            version="0.2.0",
+            commit="1111111",
+            full_commit="1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            branch="main",
+            commit_date="2026-12-11",
+            dirty=False,
+            is_git_repo=True,
+        )
+        remote_sha = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        fake_ls = mock.Mock(returncode=0, stdout=f"{remote_sha}\trefs/heads/main\n", stderr="")
+        with (
+            mock.patch.object(version, "get_local_version_info", return_value=fake_local),
+            mock.patch.object(version, "_run_git", return_value=fake_ls) as run_git_mock,
+            mock.patch.object(version, "_is_ancestor", return_value=False),
+        ):
+            st = version.check_for_updates(force=True)
+            self.assertTrue(st.update_available)
+            self.assertEqual(st.remote_short, "2222222")
+            self.assertEqual(run_git_mock.call_count, 1)
+
+            # Second non-forced call hits cache without running git ls-remote again
+            st2 = version.check_for_updates(force=False)
+            self.assertTrue(st2.update_available)
+            self.assertEqual(run_git_mock.call_count, 1)
+
+    def test_check_for_updates_ignores_ancestor_remote(self) -> None:
+        fake_local = version.VersionInfo(
+            version="0.2.0",
+            commit="3333333",
+            full_commit="3333333aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            branch="main",
+            is_git_repo=True,
+        )
+        remote_sha = "1111111bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        fake_ls = mock.Mock(returncode=0, stdout=f"{remote_sha}\trefs/heads/main\n", stderr="")
+        with (
+            mock.patch.object(version, "get_local_version_info", return_value=fake_local),
+            mock.patch.object(version, "_run_git", return_value=fake_ls),
+            mock.patch.object(version, "_is_ancestor", return_value=True),
+        ):
+            st = version.check_for_updates(force=True)
+            self.assertFalse(st.update_available)
+
+    def test_run_update_refuses_dirty_tree(self) -> None:
+        dirty_local = version.VersionInfo(
+            version="0.2.0",
+            commit="1111111",
+            full_commit="1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            branch="main",
+            dirty=True,
+            is_git_repo=True,
+        )
+        with mock.patch.object(version, "get_local_version_info", return_value=dirty_local):
+            ok, msg, changed = version.run_update()
+            self.assertFalse(ok)
+            self.assertFalse(changed)
+            self.assertIn("uncommitted changes", msg)
 
     def test_backend_detection_override(self) -> None:
         with mock.patch.dict(os.environ, {"AGYM_BACKEND": "windows", "AGYM_WIN_TERMINAL": "console"}):

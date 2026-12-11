@@ -36,7 +36,7 @@ An interactive terminal Session Manager for **Google Antigravity CLI (`agy`)**, 
 - **Google Antigravity CLI (`agy`)** installed and in `$PATH`
 - **Python 3.10+** (with `venv`)
 - **Linux / macOS**: **tmux** (`>= 3.2` recommended)
-- **Windows (native)**: No `tmux` or WSL required. **Windows Terminal** (`wt.exe`) is used automatically for tabs & side-by-side split panes when running inside Windows Terminal; otherwise dedicated Windows console windows are used (with instant focus switching & side-by-side tiling).
+- **Windows (native)**: No `tmux` or WSL required. Runs inside a **single terminal** backed by a detached native Win32 ConPTY daemon (`inline` mode, default), so sessions keep running even after closing `agym` or the terminal window. Optional `AGYM_WIN_TERMINAL=wt|console` modes are also supported.
 
 ---
 
@@ -72,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\agy-sess
 2. Creates an isolated `.venv` and installs `textual`
 3. Creates `agym.cmd` in `%USERPROFILE%\.local\bin` and adds it to your User `PATH`
 
-> **Note on Windows**: Native Windows uses Windows Terminal tabs / split panes (or standalone console windows) wrapped in a native Win32 ConPTY proxy so pressing **`←`** on an empty prompt (or **`Alt+←`** anytime) returns directly to the Session Manager just like on Linux/macOS. Live pane text capture and injecting text (`m`/`c`) directly into an already-open interactive window require `tmux`; sending messages/handovers to history sessions via background `agy --print` works natively on Windows.
+> **Note on Windows**: Native Windows defaults to **single-terminal inline mode** backed by a detached background Win32 ConPTY daemon (`agym_cli.py __daemon`). Sessions run in the same terminal window, survive detaching (`q` → `q`) or closing the terminal window, and support **`←`** (empty prompt) / **`Alt+←`** return, live pane preview, `⚠ WAITING` detection, and live messaging (`m` / `c`) natively. Re-run `agym` anytime to reconnect, or `agym kill` to stop all background sessions. Set `AGYM_WIN_TERMINAL=wt` or `console` if you prefer separate Windows Terminal tabs or console windows.
 
 ### Update
 
@@ -114,7 +114,7 @@ rm -rf ~/.local/share/agy-session-manager
 | :--- | :--- |
 | `AGYM_LANG=en\|zh` | Override auto-detected UI language (`en` or `zh`) |
 | `AGYM_NO_UPDATE_CHECK=1` | Disable automatic background update checks in TUI |
-| `AGYM_WIN_TERMINAL=auto\|wt\|console` | Windows only: force Windows Terminal tabs (`wt`), standalone console windows (`console`), or auto-detect (`auto`, default) |
+| `AGYM_WIN_TERMINAL=inline\|wt\|console` | Windows only: `inline` (default, single terminal + persistent background ConPTY daemon), `wt` (Windows Terminal tabs), or `console` (separate console windows) |
 
 ### Keyboard Shortcuts
 
@@ -165,7 +165,9 @@ agy-session-manager/
 ├── i18n.py          # English / Traditional Chinese localization & locale auto-detection
 ├── data.py          # Read-only SQLite / FTS5 / presence lock / transcript / tree & cleanup
 ├── tmux_ctrl.py     # Session backend controller (tmux on POSIX, delegates to win_ctrl on Windows)
-├── win_ctrl.py      # Native Windows backend (Windows Terminal tabs/splits & console windows)
+├── win_ctrl.py      # Native Windows backend (inline ConPTY daemon, WT tabs/splits & console)
+├── win_daemon.py    # Detached Windows ConPTY multiplexer server & inline attach client
+├── version.py       # Version info, cached update checks & self-updater
 ├── install.sh       # Linux/macOS one-click installer
 ├── install.ps1      # Native Windows PowerShell installer
 ├── requirements.txt # Python dependencies (textual)

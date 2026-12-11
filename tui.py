@@ -1432,6 +1432,28 @@ class AgySessionManagerApp(App):
             return t("top_hint_win_console")
         return t("top_hint")
 
+    def _maybe_attach_inline(self) -> None:
+        wid = tmux_ctrl.pop_pending_attach()
+        if not wid:
+            return
+        try:
+            with self.suspend():
+                rc = tmux_ctrl.attach_inline(wid)
+        except Exception as exc:
+            self.notify(f"Attach failed: {exc}", severity="error", timeout=10)
+            return
+        if rc == -1:
+            detail = ""
+            try:
+                import win_daemon
+
+                detail = win_daemon.last_attach_error()
+            except Exception:
+                pass
+            msg = f"Failed to attach terminal: {detail}" if detail else "Failed to attach terminal to background session"
+            self.notify(msg, severity="error", timeout=10)
+        self._refresh_data(force=True)
+
     def compose(self) -> ComposeResult:
         ver_bit = f" [#94a3b8]v{escape(self._version_info.version)}[/]"
         with Horizontal(id="top-bar"):
@@ -2129,7 +2151,9 @@ class AgySessionManagerApp(App):
             return
         if it.unlinked_window is not None:
             ok = tmux_ctrl.select_window(it.unlinked_window.window_id, it.unlinked_window.pane_id)
-            if not ok and tmux_ctrl.backend_kind() == "windows_wt":
+            if ok:
+                self._maybe_attach_inline()
+            elif tmux_ctrl.backend_kind() == "windows_wt":
                 self.notify(
                     t("notify_win_already_open", title=it.unlinked_window.title or it.unlinked_window.window_name),
                     severity="information",
@@ -2156,8 +2180,10 @@ class AgySessionManagerApp(App):
             )
             if not ok:
                 self.notify(t("notify_open_fail", title=s.display_title), severity="error")
-            elif tmux_ctrl.use_windows_backend():
-                self._refresh_data(force=True)
+            else:
+                self._maybe_attach_inline()
+                if tmux_ctrl.use_windows_backend():
+                    self._refresh_data(force=True)
 
     def action_send_message(self) -> None:
         if self._pending_mode is not None:
@@ -2432,7 +2458,9 @@ class AgySessionManagerApp(App):
             self._last_jumped_waiting_wid = pid or wid
             _focus_row(key_id, ws_norm)
             ok = tmux_ctrl.select_window(wid, pid)
-            if not ok and tmux_ctrl.backend_kind() == "windows_wt":
+            if ok:
+                self._maybe_attach_inline()
+            elif tmux_ctrl.backend_kind() == "windows_wt":
                 self.notify(t("notify_win_already_open", title=title), severity="information")
             return
 
@@ -2550,8 +2578,10 @@ class AgySessionManagerApp(App):
             cwd, extra_args = res
             if not tmux_ctrl.spawn_new_session(cwd=cwd, extra_args=extra_args):
                 self.notify(t("notify_quick_chat_fail"), severity="error")
-            elif tmux_ctrl.use_windows_backend():
-                self._refresh_data(force=True)
+            else:
+                self._maybe_attach_inline()
+                if tmux_ctrl.use_windows_backend():
+                    self._refresh_data(force=True)
 
         self.push_screen(NewSessionModal(default_cwd, known_workspaces=known), _after)
 
@@ -2571,8 +2601,10 @@ class AgySessionManagerApp(App):
             return
         if not tmux_ctrl.spawn_new_session(cwd=target):
             self.notify(t("notify_quick_chat_fail"), severity="error")
-        elif tmux_ctrl.use_windows_backend():
-            self._refresh_data(force=True)
+        else:
+            self._maybe_attach_inline()
+            if tmux_ctrl.use_windows_backend():
+                self._refresh_data(force=True)
 
     def _show_confirm(self, mode: str, message: str, danger: bool = False) -> None:
         self._pending_mode = mode
@@ -2837,6 +2869,7 @@ class AgySessionManagerApp(App):
         ok = tmux_ctrl.spawn_new_session(cwd=target_cwd, initial_prompt=prompt)
         if ok:
             self.query_one("#session-list", ListView).focus()
+            self._maybe_attach_inline()
             self._refresh_data(force=True)
         else:
             inp.value = prompt

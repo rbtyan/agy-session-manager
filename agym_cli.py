@@ -53,9 +53,9 @@ Shortcuts inside Session Manager:
 Environment:
   AGYM_LANG=en|zh                 Override auto-detected UI language
   AGYM_NO_UPDATE_CHECK=1          Disable automatic background update checks
-  AGYM_WIN_TERMINAL=auto|wt|console
-                                  Windows session mode: auto (WT tabs inside Windows Terminal,
-                                  console windows otherwise), wt, or console
+  AGYM_WIN_TERMINAL=inline|wt|console
+                                  Windows mode: inline (default, same terminal + persistent
+                                  background daemon), wt (Windows Terminal tabs), or console
 """
 
 
@@ -74,6 +74,28 @@ def _ensure_utf8_stdio() -> None:
 def main(argv: list[str] | None = None) -> int:
     _ensure_utf8_stdio()
     args = list(sys.argv[1:] if argv is None else argv)
+
+    if args and args[0] == "__daemon":
+        import win_daemon
+
+        sock_name = os.environ.get("AGYM_TMUX_SOCKET") or "agym"
+        if len(args) >= 3 and args[1] == "--socket":
+            sock_name = args[2]
+        elif len(args) >= 2 and args[1].startswith("--socket="):
+            sock_name = args[1].split("=", 1)[1]
+        return win_daemon.WinDaemonServer(socket_name=sock_name).serve_forever()
+
+    if args and args[0] == "__attach":
+        import win_daemon
+
+        if len(args) < 2:
+            print("[agym] Missing <window_id> for __attach", file=sys.stderr)
+            return 2
+        wid = args[1]
+        sock_name = None
+        if len(args) >= 4 and args[2] == "--socket":
+            sock_name = args[3]
+        return win_daemon.attach_session(wid, socket_name=sock_name)
 
     if args and args[0] == "__run":
         import win_ctrl

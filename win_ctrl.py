@@ -37,7 +37,67 @@ START_GRACE_SEC = 10.0
 
 LEFT_KEY_SEQS = frozenset({b"\x1b[D", b"\x1bOD", b"\x1b[1;1D"})
 ALT_LEFT_KEY_SEQS = frozenset({b"\x1b[1;3D", b"\x1b\x1b[D", b"\x1b\x1bOD"})
+_WIN32_INPUT_RE = re.compile(rb"\x1b\[(\d+);(\d+);(\d+);(\d+);(\d+);(\d+)_")
 _SGR_RE = re.compile(r"\x1b\[([0-9;]*)m")
+_pending_attach_wid: Optional[str] = None
+
+
+def classify_nav_key(chunk: bytes) -> Optional[str]:
+    """Identify Left Arrow or Alt+Left across standard VT and Windows Win32-Input-Mode (?9001h).
+
+    Returns 'alt_left', 'left', or None.
+    """
+    if not chunk:
+        return None
+    if chunk in ALT_LEFT_KEY_SEQS:
+        return "alt_left"
+    if chunk in LEFT_KEY_SEQS:
+        return "left"
+
+    # When agy.exe enables Win32-Input-Mode (\x1b[?9001h), keys arrive as
+    # \x1b[Vk;Sc;Uc;Kd;Cs;Rc_ records (either real VK_LEFT=37 or VT char records Vk=0).
+    matches = list(_WIN32_INPUT_RE.finditer(chunk))
+    if not matches:
+        return None
+    if sum(m.end() - m.start() for m in matches) != len(chunk):
+        return None
+
+    vt_chars = bytearray()
+    for m in matches:
+        vk, _sc, uc, kd, cs, _rc = (int(m.group(i)) for i in range(1, 7))
+        if kd != 1:
+            continue
+        if vk == 37:  # VK_LEFT
+            alt = bool(cs & 0x0003)  # RIGHT_ALT_PRESSED (0x1) | LEFT_ALT_PRESSED (0x2)
+            ctrl = bool(cs & 0x000C)  # RIGHT_CTRL_PRESSED (0x4) | LEFT_CTRL_PRESSED (0x8)
+            shift = bool(cs & 0x0010)  # SHIFT_PRESSED (0x10)
+            if alt and not ctrl and not shift:
+                return "alt_left"
+            if not alt and not ctrl and not shift:
+                return "left"
+            return None
+        if vk == 0 and 0 < uc < 128:
+            vt_chars.append(uc)
+
+    if vt_chars:
+        recon = bytes(vt_chars)
+        if recon in ALT_LEFT_KEY_SEQS:
+            return "alt_left"
+        if recon in LEFT_KEY_SEQS:
+            return "left"
+    return None
+
+
+def pop_pending_attach() -> Optional[str]:
+    global _pending_attach_wid
+    wid = _pending_attach_wid
+    _pending_attach_wid = None
+    return wid
+
+
+def set_pending_attach(window_id: str) -> None:
+    global _pending_attach_wid
+    _pending_attach_wid = window_id
 
 
 def _find_wt_exe() -> Optional[str]:
@@ -65,15 +125,13 @@ def _find_agy_exe() -> str:
 
 
 def detect_terminal_mode() -> str:
-    """Return 'wt' (Windows Terminal tabs) or 'console' (dedicated console windows)."""
+    """Return 'inline' (same-terminal persistent ConPTY daemon), 'wt', or 'console'."""
     override = (os.environ.get("AGYM_WIN_TERMINAL") or "").strip().lower()
     if override == "console":
         return "console"
     if override == "wt":
-        return "wt" if _find_wt_exe() else "console"
-    if os.environ.get("WT_SESSION") and _find_wt_exe():
-        return "wt"
-    return "console"
+        return "wt" if _find_wt_exe() else "inline"
+    return "inline"
 
 
 def _is_pid_alive(pid: int) -> bool:
@@ -367,7 +425,7 @@ def _select_wt_tab_by_title(wt_hwnd: int, title_query: str) -> bool:
 
 def register_manager_window(tab_title: str = MANAGER_TAB_TITLE) -> None:
     """Record the Session Manager's HWND / terminal mode so sessions can jump back to it."""
-    if sys.platform != "win32":
+    if sys.platform != "win32" or detect_terminal_mode() == "inline":
         return
     hwnd = 0
     cls_name = ""
@@ -528,6 +586,11 @@ def _safe_wt_title(title: str) -> str:
 
 def list_session_windows() -> list[dict]:
     """Return active managed Windows session dicts, pruning exited ones."""
+    if detect_terminal_mode() == "inline":
+        import win_daemon
+
+        return win_daemon.daemon_list()
+
     if not WIN_SESSIONS_DIR.is_dir():
         return []
     now = time.time()
@@ -559,6 +622,11 @@ def list_session_windows() -> list[dict]:
 
 
 def link_window(window_id: str, conversation_id: str) -> None:
+    if detect_terminal_mode() == "inline":
+        import win_daemon
+
+        win_daemon.daemon_link(window_id, conversation_id)
+        return
     p = _state_path(window_id)
     st = _read_state(p)
     if not st:
@@ -571,6 +639,11 @@ def link_window(window_id: str, conversation_id: str) -> None:
 
 
 def set_window_title(window_id: str, title: str) -> None:
+    if detect_terminal_mode() == "inline":
+        import win_daemon
+
+        win_daemon.daemon_set_title(window_id, title)
+        return
     p = _state_path(window_id)
     st = _read_state(p)
     if not st:
@@ -583,6 +656,9 @@ def set_window_title(window_id: str, title: str) -> None:
 
 
 def select_window(window_id: str) -> bool:
+    if detect_terminal_mode() == "inline":
+        set_pending_attach(window_id)
+        return True
     st = _read_state(_state_path(window_id))
     if not st:
         return False
@@ -708,12 +784,30 @@ def open_or_resume_session(
         if st.get("conv_id") == conversation_id:
             if select_window(str(st["window_id"])):
                 return True
-            # Already open in a Windows Terminal tab (avoid spawning duplicate)
             return st.get("mode") == "wt"
 
     short_id = conversation_id[:8]
     agy_exe = _find_agy_exe()
     argv = [agy_exe, "--conversation", conversation_id]
+    if detect_terminal_mode() == "inline":
+        import win_daemon
+
+        cols, rows = win_daemon._get_console_size()
+        target_cwd = cwd if (cwd and Path(cwd).is_dir()) else str(Path.home())
+        win = win_daemon.daemon_spawn(
+            window_name=f"s-{short_id}",
+            conv_id=conversation_id,
+            cwd=target_cwd,
+            title=title or f"s-{short_id}",
+            argv=argv,
+            cols=cols,
+            rows=rows,
+        )
+        if not win:
+            return False
+        set_pending_attach(str(win["window_id"]))
+        return True
+
     res = _launch_runner(
         window_name=f"s-{short_id}",
         conv_id=conversation_id,
@@ -742,6 +836,24 @@ def spawn_new_session(cwd: str, extra_args: str = "", initial_prompt: str = "") 
     else:
         new_title = f"New Session ({Path(target_cwd).name})"
 
+    if detect_terminal_mode() == "inline":
+        import win_daemon
+
+        cols, rows = win_daemon._get_console_size()
+        win = win_daemon.daemon_spawn(
+            window_name=wname,
+            conv_id="",
+            cwd=target_cwd,
+            title=new_title,
+            argv=argv,
+            cols=cols,
+            rows=rows,
+        )
+        if not win:
+            return False
+        set_pending_attach(str(win["window_id"]))
+        return True
+
     res = _launch_runner(
         window_name=wname,
         conv_id="",
@@ -765,6 +877,74 @@ def open_split_view(
     agy_exe = _find_agy_exe()
     wt_exe = _find_wt_exe()
     mode = detect_terminal_mode()
+
+    if mode == "inline":
+        import win_daemon
+
+        if not wt_exe:
+            return False
+        cols, rows = win_daemon._get_console_size()
+        half_cols = max(40, cols // 2)
+        wids: list[tuple[str, str, str]] = []
+        for cid, cwd, title in ((cid_a, cwd_a, title_a), (cid_b, cwd_b, title_b)):
+            target_cwd = cwd if (cwd and Path(cwd).is_dir()) else str(Path.home())
+            ex = existing.get(cid)
+            if ex:
+                wids.append((str(ex["window_id"]), target_cwd, str(ex.get("title") or title or f"s-{cid[:8]}")))
+            else:
+                win = win_daemon.daemon_spawn(
+                    window_name=f"s-{cid[:8]}",
+                    conv_id=cid,
+                    cwd=target_cwd,
+                    title=title or f"s-{cid[:8]}",
+                    argv=[agy_exe, "--conversation", cid],
+                    cols=half_cols,
+                    rows=rows,
+                )
+                if not win:
+                    return False
+                wids.append((str(win["window_id"]), target_cwd, title or f"s-{cid[:8]}"))
+        (wid_a, dir_a, t_a), (wid_b, dir_b, t_b) = wids
+        py_exe = sys.executable
+        wt_args = [
+            wt_exe,
+            "-w",
+            "0",
+            "new-tab",
+            "-d",
+            dir_a,
+            "--title",
+            _safe_wt_title(t_a),
+            "--suppressApplicationTitle",
+            "--",
+            py_exe,
+            str(CLI_ENTRY),
+            "__attach",
+            wid_a,
+            ";",
+            "split-pane",
+            "-V",
+            "-d",
+            dir_b,
+            "--title",
+            _safe_wt_title(t_b),
+            "--suppressApplicationTitle",
+            "--",
+            py_exe,
+            str(CLI_ENTRY),
+            "__attach",
+            wid_b,
+        ]
+        try:
+            subprocess.Popen(
+                wt_args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except OSError:
+            return False
 
     if mode == "wt" and wt_exe and cid_a not in existing and cid_b not in existing:
         dir_a = cwd_a if (cwd_a and Path(cwd_a).is_dir()) else str(Path.home())
@@ -888,7 +1068,27 @@ def open_split_view(
     return True
 
 
+def capture_pane(window_id: str, lines: int = 35) -> str:
+    if detect_terminal_mode() == "inline":
+        import win_daemon
+
+        return win_daemon.daemon_capture(window_id, lines=lines)
+    return ""
+
+
+def send_text_to_window(window_id: str, text: str, submit: bool = True) -> bool:
+    if detect_terminal_mode() == "inline":
+        import win_daemon
+
+        return win_daemon.daemon_send_text(window_id, text, submit=submit)
+    return False
+
+
 def kill_window(window_id: str) -> bool:
+    if detect_terminal_mode() == "inline":
+        import win_daemon
+
+        return win_daemon.daemon_kill_window(window_id)
     p = _state_path(window_id)
     st = _read_state(p)
     if not st:
@@ -909,10 +1109,31 @@ def kill_window(window_id: str) -> bool:
 
 
 def kill_server() -> None:
-    for st in list_session_windows():
-        wid = str(st.get("window_id") or "")
-        if wid:
-            kill_window(wid)
+    import win_daemon
+
+    win_daemon.daemon_shutdown()
+    if WIN_SESSIONS_DIR.is_dir():
+        for p in list(WIN_SESSIONS_DIR.glob("*.json")):
+            st = _read_state(p)
+            if not st:
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+                continue
+            wid = str(st.get("window_id") or "")
+            if wid:
+                child_pid = int(st.get("child_pid") or 0)
+                pid = int(st.get("pid") or 0)
+                if child_pid > 0:
+                    _kill_pid_tree(child_pid)
+                if pid > 0:
+                    _kill_pid_tree(pid)
+                try:
+                    if p.exists():
+                        p.unlink()
+                except OSError:
+                    pass
 
 
 # ---------------------------------------------------------------------------
@@ -952,6 +1173,16 @@ def _is_muted_sgr(params_str: str) -> bool:
     return False
 
 
+_AGY_PLACEHOLDER_RE = re.compile(
+    r"(?:"
+    r"\(shift\+tab to cycle\)"
+    r"|^(?:auto|accept[- ]edits|plan|review|chat)\s+mode:"
+    r"|^(?:ask anything|type (?:a |your )?message|enter a prompt|send a message)"
+    r")",
+    re.IGNORECASE,
+)
+
+
 def is_empty_prompt_lines(
     cx: int,
     cy: int,
@@ -986,12 +1217,16 @@ def is_empty_prompt_lines(
     if not after:
         return True
 
+    # Built-in AGY prompt placeholder hint (works even when NO_COLOR / monochrome)
+    if _AGY_PLACEHOLDER_RE.search(after):
+        return True
+
     # Check whether the text after "> " is a dimmed/muted placeholder (e.g. "Accept-edits mode: ...")
     if recent_ansi:
         probe = after[:16]
         pos = recent_ansi.rfind(probe)
         if pos >= 0:
-            prefix_window = recent_ansi[max(0, pos - 64) : pos]
+            prefix_window = recent_ansi[max(0, pos - 300) : pos]
             matches = list(_SGR_RE.finditer(prefix_window))
             if matches:
                 last_params = matches[-1].group(1)
@@ -1316,10 +1551,7 @@ def _run_conpty_session(
     orig_out_cp = k32.GetConsoleOutputCP()
     k32.SetConsoleCP(65001)
     k32.SetConsoleOutputCP(65001)
-    raw_in_mode = (
-        orig_in_mode.value
-        & ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT)
-    ) | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT
+    raw_in_mode = ENABLE_VIRTUAL_TERMINAL_INPUT
     vt_out_mode = (
         orig_out_mode.value
         | ENABLE_PROCESSED_OUTPUT
@@ -1369,10 +1601,11 @@ def _run_conpty_session(
                 time.sleep(0.01)
                 continue
             chunk = buf.raw[: n_read.value]
-            if chunk in ALT_LEFT_KEY_SEQS:
+            nav = classify_nav_key(chunk)
+            if nav == "alt_left":
                 focus_manager()
                 continue
-            if chunk in LEFT_KEY_SEQS:
+            if nav == "left":
                 ctx = _read_console_prompt_context(k32, h_stdout)
                 if ctx is not None:
                     with ansi_lock:

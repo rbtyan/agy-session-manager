@@ -39,17 +39,38 @@ def use_windows_backend() -> bool:
 
 
 def backend_kind() -> str:
-    """Return 'tmux', 'windows_wt', or 'windows_console'."""
+    """Return 'tmux', 'windows_inline', 'windows_wt', or 'windows_console'."""
     if not use_windows_backend():
         return "tmux"
     import win_ctrl
 
-    return "windows_wt" if win_ctrl.detect_terminal_mode() == "wt" else "windows_console"
+    mode = win_ctrl.detect_terminal_mode()
+    if mode == "wt":
+        return "windows_wt"
+    if mode == "console":
+        return "windows_console"
+    return "windows_inline"
 
 
 def supports_live_input() -> bool:
     """Return True if the active backend can inject text directly into live session panes."""
-    return not use_windows_backend()
+    return backend_kind() in ("tmux", "windows_inline")
+
+
+def pop_pending_attach() -> Optional[str]:
+    if not use_windows_backend():
+        return None
+    import win_ctrl
+
+    return win_ctrl.pop_pending_attach()
+
+
+def attach_inline(window_id: str) -> int:
+    if not use_windows_backend():
+        return 1
+    import win_daemon
+
+    return win_daemon.attach_session(window_id)
 
 WAITING_PROMPT_RE = re.compile(
     r"(?:"
@@ -425,9 +446,11 @@ def set_window_title(window_id: str, title: str, pane_id: str = "") -> None:
 
 
 def send_text_to_window(window_id: str, text: str, submit: bool = True) -> bool:
-    """Deliver text into a live agy tmux window safely using bracketed paste."""
+    """Deliver text into a live agy window/ConPTY safely using bracketed paste."""
     if use_windows_backend():
-        return False
+        import win_ctrl
+
+        return win_ctrl.send_text_to_window(window_id, text, submit=submit)
     if not text or not text.strip():
         return False
     # Exit tmux copy-mode if the target pane is currently scrolled back
@@ -546,7 +569,9 @@ def send_background_prompt(
 
 def capture_pane(window_id: str, lines: int = 35) -> str:
     if use_windows_backend():
-        return ""
+        import win_ctrl
+
+        return win_ctrl.capture_pane(window_id, lines=lines)
     res = _run_tmux("capture-pane", "-p", "-t", window_id, "-S", f"-{lines}")
     if res.returncode != 0:
         return ""
@@ -554,9 +579,7 @@ def capture_pane(window_id: str, lines: int = 35) -> str:
 
 
 def detect_waiting_prompt(window_id: str) -> bool:
-    """Return True if the bottom of a tmux window shows a permission/confirmation prompt."""
-    if use_windows_backend():
-        return False
+    """Return True if the bottom of a pane/ConPTY shows a permission/confirmation prompt."""
     text = capture_pane(window_id, lines=14)
     if not text:
         return False

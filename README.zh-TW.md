@@ -36,7 +36,7 @@
 - **Google Antigravity CLI (`agy`)** 已安裝並在 `$PATH` 中
 - **Python 3.10+**（含 `venv` 模組）
 - **Linux / macOS**：**tmux**（建議 `>= 3.2`）
-- **Windows（原生）**：不需 `tmux` 或 WSL；於 **Windows Terminal** 內執行時會自動以分頁與左右並排分割管理對話，否則自動使用獨立主控台視窗（支援 `Enter` 聚焦切換與左右並排排列）。
+- **Windows（原生）**：不需 `tmux` 或 WSL。預設採**單一終端 + 背景持久化 ConPTY Daemon (`inline`)**，在同一個終端機內秒切所有對話，關閉 `agym` 或關閉終端視窗後背景對話仍持續運作；亦可透過 `AGYM_WIN_TERMINAL=wt|console` 切換為獨立分頁／視窗模式。
 
 ---
 
@@ -72,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File "$env:USERPROFILE\.local\share\agy-sess
 2. 在專案目錄內建立獨立 `.venv` 並安裝 `textual`
 3. 在 `%USERPROFILE%\.local\bin` 建立 `agym.cmd` 啟動器，並自動加入使用者 `PATH`
 
-> **Windows 說明**：原生 Windows 使用 Windows Terminal 分頁／並排（或獨立主控台視窗），並透過原生 Win32 ConPTY 代理讓您在對話空白輸入框按 **`←`**（或任意時刻按 **`Alt+←`**）即可直接切回 Session Manager，與 Linux/macOS 體驗一致。即時擷取終端畫面與直接往開啟中的互動視窗貼入訊息（`m`/`c`）需依賴 `tmux`；對歷史 session 透過背景 `agy --print` 傳訊與上下文轉交則在 Windows 上完整支援。
+> **Windows 說明**：原生 Windows 預設使用**單一終端 + 獨立背景 Win32 ConPTY Daemon（`inline` 模式）**，全程在同一個終端視窗內操作：按 `Enter` 切入對話、空白列按 **`←`** 或 **`Alt+←`** 秒切回列表，並完整支援**即時畫面預覽**、**權限提示偵測 (`⚠`)**、**執行中對話直接傳訊 (`m` / `c`)**，以及 **`q` → `q` Detach 保留背景續跑**（即使關掉終端機，重開後輸入 `agym` 仍可重新接回；`agym kill` 可關閉全部背景對話）。若偏好另開 Windows Terminal 分頁或獨立視窗，可設定 `AGYM_WIN_TERMINAL=wt` 或 `console`。
 
 ### 更新版本
 
@@ -114,7 +114,7 @@ rm -rf ~/.local/share/agy-session-manager
 | :--- | :--- |
 | `AGYM_LANG=en\|zh` | 覆寫自動偵測的介面語系（`en` 或 `zh`） |
 | `AGYM_NO_UPDATE_CHECK=1` | 停用 TUI 啟動時的背景自動更新檢查 |
-| `AGYM_WIN_TERMINAL=auto\|wt\|console` | 僅 Windows：指定使用 Windows Terminal 分頁 (`wt`)、獨立主控台視窗 (`console`) 或自動偵測 (`auto`，預設) |
+| `AGYM_WIN_TERMINAL=inline\|wt\|console` | 僅 Windows：`inline`（預設，同終端 + 背景持久化 ConPTY daemon）、`wt`（Windows Terminal 分頁）或 `console`（獨立主控台視窗） |
 
 ### 快捷鍵一覽
 
@@ -165,7 +165,9 @@ agy-session-manager/
 ├── i18n.py          # 中／英雙語系與系統語系自動偵測
 ├── data.py          # 唯讀 SQLite / FTS5 / presence lock / transcript / 樹狀與刪除清理
 ├── tmux_ctrl.py     # Session 控制層（POSIX 用 tmux，Windows 委派至 win_ctrl）
-├── win_ctrl.py      # 原生 Windows 後端（Windows Terminal 分頁並排與獨立主控台視窗）
+├── win_ctrl.py      # 原生 Windows 後端（inline ConPTY daemon、WT 分頁並排與獨立視窗）
+├── win_daemon.py    # 獨立背景 Windows ConPTY 多工伺服器與同終端附掛用戶端
+├── version.py       # 版本追蹤、快取更新檢查與自動更新器
 ├── install.sh       # Linux/macOS 一鍵安裝腳本
 ├── install.ps1      # Windows 原生 PowerShell 安裝腳本
 ├── requirements.txt # Python 套件相依（textual）

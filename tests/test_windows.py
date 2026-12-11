@@ -6,8 +6,10 @@ import ctypes
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -20,6 +22,7 @@ import tmux_ctrl  # noqa: E402
 import tui  # noqa: E402
 import version  # noqa: E402
 import win_ctrl  # noqa: E402
+import win_daemon  # noqa: E402
 
 
 class WindowsPathAndUriTests(unittest.TestCase):
@@ -138,13 +141,16 @@ class WinCtrlUnitTests(unittest.TestCase):
                 "created_at": time.time() - 60,
             },
         )
-        with mock.patch.object(win_ctrl, "_is_pid_alive", side_effect=lambda p: p == os.getpid()):
+        with (
+            mock.patch.dict(os.environ, {"AGYM_WIN_TERMINAL": "console"}),
+            mock.patch.object(win_ctrl, "_is_pid_alive", side_effect=lambda p: p == os.getpid()),
+        ):
             listed = win_ctrl.list_session_windows()
-        self.assertEqual([s["window_id"] for s in listed], ["win-alive"])
-        self.assertFalse(dead_path.exists())
+            self.assertEqual([s["window_id"] for s in listed], ["win-alive"])
+            self.assertFalse(dead_path.exists())
 
-        win_ctrl.link_window("win-alive", "new-cid-99")
-        win_ctrl.set_window_title("win-alive", "Renamed")
+            win_ctrl.link_window("win-alive", "new-cid-99")
+            win_ctrl.set_window_title("win-alive", "Renamed")
         updated = win_ctrl._read_state(alive_path)
         self.assertIsNotNone(updated)
         self.assertEqual(updated["conv_id"], "new-cid-99")
@@ -196,6 +202,40 @@ class WinCtrlUnitTests(unittest.TestCase):
         self.assertFalse(win_ctrl.is_empty_prompt_lines(5, 10, border, "> ", border))
         # Missing horizontal box borders -> NOT empty
         self.assertFalse(win_ctrl.is_empty_prompt_lines(2, 10, "plain text", "> ", "plain text"))
+        # AGY built-in mode placeholder even without SGR color codes -> empty
+        self.assertTrue(
+            win_ctrl.is_empty_prompt_lines(
+                2,
+                12,
+                border,
+                "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
+                border,
+            )
+        )
+
+    def test_classify_nav_key_vt_and_win32_input_mode(self) -> None:
+        self.assertEqual(win_ctrl.classify_nav_key(b"\x1b[D"), "left")
+        self.assertEqual(win_ctrl.classify_nav_key(b"\x1bOD"), "left")
+        self.assertEqual(win_ctrl.classify_nav_key(b"\x1b[1;3D"), "alt_left")
+        self.assertEqual(win_ctrl.classify_nav_key(b"\x1b\x1b[D"), "alt_left")
+        # Win32-Input-Mode (?9001h) real physical VK_LEFT (37)
+        self.assertEqual(win_ctrl.classify_nav_key(b"\x1b[37;75;0;1;0;1_"), "left")
+        self.assertEqual(win_ctrl.classify_nav_key(b"\x1b[37;75;0;1;256;1_"), "left")  # ENHANCED_KEY
+        self.assertEqual(win_ctrl.classify_nav_key(b"\x1b[37;75;0;1;2;1_"), "alt_left")  # LEFT_ALT
+        self.assertEqual(win_ctrl.classify_nav_key(b"\x1b[37;75;0;1;1;1_"), "alt_left")  # RIGHT_ALT
+        self.assertIsNone(win_ctrl.classify_nav_key(b"\x1b[37;75;0;0;0;1_"))  # KeyUp ignored
+        self.assertIsNone(win_ctrl.classify_nav_key(b"\x1b[37;75;0;1;8;1_"))  # Ctrl+Left ignored
+        # Win32-Input-Mode VT-synthesized records
+        self.assertEqual(
+            win_ctrl.classify_nav_key(b"\x1b[0;0;27;1;0;1_\x1b[0;0;91;1;0;1_\x1b[0;0;68;1;0;1_"),
+            "left",
+        )
+        self.assertEqual(
+            win_ctrl.classify_nav_key(
+                b"\x1b[0;0;27;1;0;1_\x1b[0;0;91;1;0;1_\x1b[0;0;49;1;0;1_\x1b[0;0;59;1;0;1_\x1b[0;0;51;1;0;1_\x1b[0;0;68;1;0;1_"
+            ),
+            "alt_left",
+        )
 
 
 class VersionAndUpdateTests(unittest.TestCase):
@@ -279,6 +319,29 @@ class VersionAndUpdateTests(unittest.TestCase):
             self.assertTrue(tmux_ctrl.use_windows_backend())
             self.assertEqual(tmux_ctrl.backend_kind(), "windows_console")
             self.assertFalse(tmux_ctrl.supports_live_input())
+        with mock.patch.dict(os.environ, {"AGYM_BACKEND": "windows", "AGYM_WIN_TERMINAL": "inline"}):
+            self.assertTrue(tmux_ctrl.use_windows_backend())
+            self.assertEqual(tmux_ctrl.backend_kind(), "windows_inline")
+            self.assertTrue(tmux_ctrl.supports_live_input())
+
+
+class SimpleVtScreenTests(unittest.TestCase):
+    def test_basic_ansi_and_utf8_rendering(self) -> None:
+        vt = win_daemon.SimpleVtScreen(cols=40, rows=10)
+        # Split a 3-byte UTF-8 CJK char across two feed calls
+        raw = "\x1b[32mHello\x1b[0m 世界\r\nDo you want to proceed? [y/N]".encode("utf-8")
+        vt.feed(raw[:14])
+        vt.feed(raw[14:])
+        text = vt.get_lines(10)
+        self.assertIn("Hello 世界", text)
+        self.assertIn("Do you want to proceed? [y/N]", text)
+
+    def test_clear_and_cursor_positioning(self) -> None:
+        vt = win_daemon.SimpleVtScreen(cols=40, rows=6)
+        vt.feed(b"old text\x1b[2J\x1b[2;3HNEW")
+        lines = vt.get_lines(10).splitlines()
+        self.assertGreaterEqual(len(lines), 2)
+        self.assertEqual(lines[1], "  NEW")
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows-only lock & process tests")
@@ -340,6 +403,79 @@ class WindowsNativeSystemTests(unittest.TestCase):
             finally:
                 k32.CloseHandle(ctypes.c_void_p(h))
             self.assertFalse(data._check_windows_file_lock(lock_path))
+
+    def test_win_daemon_persistent_conpty_lifecycle(self) -> None:
+        sock_name = f"agym_test_{uuid.uuid4().hex[:8]}"
+        srv = win_daemon.WinDaemonServer(socket_name=sock_name)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and not win_daemon.is_daemon_running(sock_name):
+                time.sleep(0.05)
+            self.assertTrue(win_daemon.is_daemon_running(sock_name))
+
+            with tempfile.TemporaryDirectory() as td:
+                win = win_daemon.daemon_spawn(
+                    window_name="test-1",
+                    conv_id="cid-1234",
+                    cwd=td,
+                    title="Test ConPTY",
+                    argv=["cmd.exe"],
+                    cols=80,
+                    rows=24,
+                    socket_name=sock_name,
+                )
+                self.assertIsNotNone(win)
+                wid = win["window_id"]
+                listed = win_daemon.daemon_list(sock_name)
+                self.assertEqual([w["window_id"] for w in listed], [wid])
+
+                # Link & rename
+                self.assertTrue(win_daemon.daemon_link(wid, "cid-9999", sock_name))
+                self.assertTrue(win_daemon.daemon_set_title(wid, "Updated Title", sock_name))
+                listed2 = win_daemon.daemon_list(sock_name)
+                self.assertEqual(listed2[0]["conv_id"], "cid-9999")
+                self.assertEqual(listed2[0]["title"], "Updated Title")
+
+                # Write command into live ConPTY and verify capture_pane sees the output
+                marker = f"AGYM_OK_{uuid.uuid4().hex[:6]}"
+                with srv._lock:
+                    sess = srv._sessions[wid]
+                self.assertTrue(sess.write_input(f"echo {marker}\r".encode("utf-8")))
+                got = ""
+                end = time.monotonic() + 4.0
+                while time.monotonic() < end:
+                    got = win_daemon.daemon_capture(wid, lines=30, socket_name=sock_name)
+                    if marker in got:
+                        break
+                    time.sleep(0.1)
+                self.assertIn(marker, got)
+
+                # Kill single window
+                self.assertTrue(win_daemon.daemon_kill_window(wid, sock_name))
+                self.assertEqual(win_daemon.daemon_list(sock_name), [])
+        finally:
+            win_daemon.daemon_shutdown(sock_name)
+            t.join(timeout=3.0)
+            self.assertFalse(win_daemon.is_daemon_running(sock_name))
+
+    def test_ensure_daemon_spawns_headless_without_window(self) -> None:
+        sock_name = f"agym_headless_{uuid.uuid4().hex[:8]}"
+        try:
+            self.assertTrue(win_daemon.ensure_daemon(sock_name))
+            self.assertTrue(win_daemon.is_daemon_running(sock_name))
+            info = win_daemon._read_daemon_info(sock_name)
+            self.assertIsNotNone(info)
+            # Confirm daemon executable prefers pythonw.exe when available
+            if Path(sys.executable).with_name("pythonw.exe").is_file():
+                self.assertTrue(win_daemon._daemon_python_exe().lower().endswith("pythonw.exe"))
+        finally:
+            win_daemon.daemon_shutdown(sock_name)
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and win_daemon.is_daemon_running(sock_name):
+                time.sleep(0.05)
+            self.assertFalse(win_daemon.is_daemon_running(sock_name))
 
 
 if __name__ == "__main__":
